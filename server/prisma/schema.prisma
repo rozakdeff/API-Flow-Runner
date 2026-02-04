@@ -1,0 +1,92 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+model Project {
+  id              String        @id @default(cuid())
+  name            String
+  baseUrlDefault  String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  environments    Environment[]
+  collections     Collection[]
+  authProfiles    AuthProfile[]
+}
+
+model Environment {
+  id            String   @id @default(cuid())
+  projectId     String
+  name          String
+  baseUrl       String?
+  variables     Json?
+  authOverride  Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model Collection {
+  id           String    @id @default(cuid())
+  projectId    String
+  name         String
+  source       String
+  rawImport    Json?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  project      Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  requests     Request[]
+}
+
+model Request {
+  id            String   @id @default(cuid())
+  collectionId  String
+  name          String
+  method        String
+  url           String
+  headers       Json?
+  queryParams   Json?
+  body          Json?
+  bodyType      String?
+  category      String?
+  tags          Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  collection    Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  histories     History[]
+}
+
+model AuthProfile {
+  id          String   @id @default(cuid())
+  projectId   String
+  name        String
+  type        String
+  config      Json?
+  token       String?
+  expiresAt   DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model History {
+  id             String   @id @default(cuid())
+  requestId      String
+  status         Int
+  durationMs     Int
+  responseBody   Json?
+  responseText   String?  @db.LongText
+  responseHeaders Json?
+  createdAt      DateTime @default(now())
+
+  request        Request  @relation(fields: [requestId], references: [id], onDelete: Cascade)
+}
