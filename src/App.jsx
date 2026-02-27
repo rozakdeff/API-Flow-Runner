@@ -1,75 +1,250 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import Simulator from "./Simulator.jsx";
+import { useEffect, useMemo, useState } from "react";
 
-const initialRegister = {
-  nik: "",
-  name: "",
-  email: "",
-  password: "",
-  password_confirmation: "",
+const STORAGE_KEYS = {
+  baseUrl: "api_flow_base_url",
+  baseVars: "api_flow_base_vars",
+  steps: "api_flow_steps",
+  history: "api_flow_history",
+  useDevProxy: "api_flow_use_dev_proxy",
+  autoAuth: "api_flow_auto_auth",
+  environment: "api_flow_environment",
 };
 
-const initialLogin = {
-  nik: "",
-  password: "",
+const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+const valueTypes = ["string", "number", "boolean", "null", "json"];
+const STANDARD_HEADERS = [
+  "Accept",
+  "Authorization",
+  "Content-Type",
+  "X-API-Key",
+  "User-Agent",
+  "Cache-Control",
+  "If-None-Match",
+  "X-Request-Id",
+];
+const AUTO_RUNTIME_FIELDS = [
+  {
+    varName: "authToken",
+    paths: [
+      "body.token",
+      "body.access_token",
+      "body.accessToken",
+      "body.data.token",
+      "body.data.access_token",
+      "body.data.accessToken",
+      "body.auth.token",
+      "body.result.token",
+      "headers.authorization",
+    ],
+  },
+  {
+    varName: "refreshToken",
+    paths: [
+      "body.refresh_token",
+      "body.refreshToken",
+      "body.data.refresh_token",
+      "body.data.refreshToken",
+    ],
+  },
+  {
+    varName: "userId",
+    paths: [
+      "body.user.id",
+      "body.user_id",
+      "body.data.user.id",
+      "body.data.user_id",
+      "body.data.id",
+      "body.id",
+    ],
+  },
+];
+
+const makeId = () => crypto.randomUUID();
+
+const makeKvRow = (seed = {}) => ({
+  id: makeId(),
+  key: seed.key || "",
+  value: seed.value ?? "",
+  type: seed.type || "string",
+});
+
+const makeAssertRow = (seed = {}) => ({
+  id: makeId(),
+  path: seed.path || "status",
+  op: seed.op || "eq",
+  value: seed.value ?? "",
+  valueType: seed.valueType || "number",
+});
+
+const makeSaveRow = (seed = {}) => ({
+  id: makeId(),
+  varName: seed.varName || "",
+  sourcePath: seed.sourcePath || "body.token",
+});
+
+const createStep = (seed = {}) => ({
+  id: makeId(),
+  name: seed.name || "New Step",
+  method: seed.method || "GET",
+  path: seed.path || "/",
+  headersRows: seed.headersRows || [makeKvRow({ key: "Accept", value: "application/json" })],
+  bodyRows: seed.bodyRows || [],
+  assertRows: seed.assertRows || [makeAssertRow({ path: "status", op: "eq", value: "200", valueType: "number" })],
+  saveRows: seed.saveRows || [],
+  collapsed: seed.collapsed ?? false,
+  status: seed.status || "idle",
+  lastResult: seed.lastResult || null,
+});
+
+const templates = {
+  login: createStep({
+    name: "Login",
+    method: "POST",
+    path: "/auth/login",
+    headersRows: [makeKvRow({ key: "Content-Type", value: "application/json" })],
+    bodyRows: [
+      makeKvRow({ key: "email", value: "{{email}}", type: "string" }),
+      makeKvRow({ key: "password", value: "{{password}}", type: "string" }),
+    ],
+    assertRows: [makeAssertRow({ path: "status", op: "eq", value: "200", valueType: "number" })],
+    saveRows: [makeSaveRow({ varName: "token", sourcePath: "body.token" })],
+  }),
+  profile: createStep({
+    name: "Get Profile",
+    method: "GET",
+    path: "/auth/me",
+    headersRows: [
+      makeKvRow({ key: "Authorization", value: "Bearer {{token}}", type: "string" }),
+    ],
+    assertRows: [
+      makeAssertRow({ path: "status", op: "eq", value: "200", valueType: "number" }),
+      makeAssertRow({ path: "body.user.id", op: "exists", valueType: "null", value: "" }),
+    ],
+  }),
 };
 
-const initialMemberPatch = {
-  jenis_kelamin: "",
-  nama_pasangan: "",
-  alamat: "",
-  phone: "",
+const defaultSteps = [templates.login];
+
+const readStorage = (key, fallback) => localStorage.getItem(key) ?? fallback;
+
+const readJsonStorage = (key, fallback) => {
+  try {
+    const value = localStorage.getItem(key);
+    return value ? JSON.parse(value) : fallback;
+  } catch {
+    return fallback;
+  }
 };
 
-const initialMemberApp = {
-  nik: "",
-  nama: "",
-  jenis_kelamin: "",
-  ruang: "",
-  tempat_lahir: "",
-  tanggal_lahir: "",
-  alamat: "",
-  alasan: "",
-  nama_pasangan: "",
-  nik_pasangan: "",
+const parseJson = (value, fallback = null) => {
+  if (!value?.trim()) return fallback;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return null;
+  }
 };
 
-const initialResignation = {
-  reason: "",
+const replaceVarsInString = (input, vars) =>
+  String(input).replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_, key) => {
+    if (Object.hasOwn(vars, key)) return String(vars[key]);
+    return `{{${key}}}`;
+  });
+
+const deepReplaceVars = (value, vars) => {
+  if (value === null || value === undefined) return value;
+  if (typeof value === "string") return replaceVarsInString(value, vars);
+  if (Array.isArray(value)) return value.map((item) => deepReplaceVars(item, vars));
+  if (typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, val]) => [key, deepReplaceVars(val, vars)])
+    );
+  }
+  return value;
 };
 
-const initialSign = {
-  id: "",
-  role: "pemohon",
-  signature_base64: "",
-  device: "Web",
-  signer_name: "",
+const getByPath = (obj, path) => {
+  if (!path) return undefined;
+  const normalized = path.replace(/\[(\d+)\]/g, ".$1");
+  const parts = normalized.split(".").filter(Boolean);
+  let cursor = obj;
+  for (const part of parts) {
+    if (cursor === null || cursor === undefined) return undefined;
+    cursor = cursor[part];
+  }
+  return cursor;
 };
 
-const initialLoanCreate = {
-  alasan: "",
-  nominal_pinjaman: "",
-  jangka_waktu: "",
-  biaya_penundaan_persen: "0.6",
+const normalizeMaybeBearerToken = (value) => {
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const bearer = trimmed.match(/^Bearer\s+(.+)$/i);
+  return bearer ? bearer[1].trim() : trimmed;
 };
 
-const initialPayment = {
-  amount: "",
-  paid_at: "",
-  method: "transfer",
-  note: "",
-  proof: null,
+const collectAutoRuntime = (scope) => {
+  const found = {};
+  AUTO_RUNTIME_FIELDS.forEach((field) => {
+    for (const path of field.paths) {
+      const raw = getByPath(scope, path);
+      if (raw === undefined || raw === null || raw === "") continue;
+      found[field.varName] = field.varName.toLowerCase().includes("token")
+        ? normalizeMaybeBearerToken(raw)
+        : raw;
+      break;
+    }
+  });
+
+  if (found.authToken && !found.token) found.token = found.authToken;
+  if (found.authToken && !found.accessToken) found.accessToken = found.authToken;
+  return found;
 };
 
-const initialSavingsHistory = {
-  month: "",
-  year: "",
+const toVarName = (path) => {
+  const last = String(path).split(".").pop() || "value";
+  const cleaned = last.replace(/\[[0-9]+\]/g, "").replace(/[^a-zA-Z0-9_]/g, "_");
+  const normalized = cleaned.replace(/^_+|_+$/g, "");
+  return normalized || "value";
 };
 
+const collectPickablePaths = (value, rootPath, limit = 60) => {
+  const out = [];
 
-const formatJson = (value) => {
-  if (value === null || value === undefined) return "";
-  if (typeof value === "string") return value;
+  const walk = (node, path) => {
+    if (out.length >= limit) return;
+    if (node === null || node === undefined) {
+      out.push({ path, preview: "null" });
+      return;
+    }
+    if (typeof node === "string" || typeof node === "number" || typeof node === "boolean") {
+      out.push({ path, preview: String(node).slice(0, 80) });
+      return;
+    }
+    if (Array.isArray(node)) {
+      if (node.length === 0) {
+        out.push({ path, preview: "[]" });
+        return;
+      }
+      node.slice(0, 5).forEach((item, index) => walk(item, `${path}[${index}]`));
+      return;
+    }
+    if (typeof node === "object") {
+      const entries = Object.entries(node);
+      if (entries.length === 0) {
+        out.push({ path, preview: "{}" });
+        return;
+      }
+      entries.forEach(([key, val]) => walk(val, `${path}.${key}`));
+    }
+  };
+
+  walk(value, rootPath);
+  return out;
+};
+
+const pretty = (value) => {
+  if (value === null || value === undefined || value === "") return "";
   try {
     return JSON.stringify(value, null, 2);
   } catch {
@@ -77,1055 +252,967 @@ const formatJson = (value) => {
   }
 };
 
-export default function App() {
-  const [page, setPage] = useState(
-    () => (window.location.hash === "#/simulator" ? "simulator" : "testbench")
+const isEqual = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+const toTypedValue = (value, type) => {
+  if (type === "number") {
+    const num = Number(value);
+    return Number.isNaN(num) ? value : num;
+  }
+  if (type === "boolean") return String(value).toLowerCase() === "true";
+  if (type === "null") return null;
+  if (type === "json") {
+    const parsed = parseJson(String(value), null);
+    return parsed === null ? value : parsed;
+  }
+  return value;
+};
+
+const rowsToObject = (rows, vars) => {
+  const out = {};
+  rows.forEach((row) => {
+    if (!row.key?.trim()) return;
+    const replaced = replaceVarsInString(row.value ?? "", vars);
+    out[row.key.trim()] = toTypedValue(replaced, row.type || "string");
+  });
+  return out;
+};
+
+const rowsToAssert = (rows, vars) =>
+  rows
+    .filter((row) => row.path?.trim())
+    .map((row) => {
+      const replaced = replaceVarsInString(row.value ?? "", vars);
+      return {
+        path: row.path.trim(),
+        op: row.op || "eq",
+        value: toTypedValue(replaced, row.valueType || "string"),
+      };
+    });
+
+const rowsToSaveMap = (rows) => {
+  const out = {};
+  rows.forEach((row) => {
+    if (!row.varName?.trim() || !row.sourcePath?.trim()) return;
+    out[row.varName.trim()] = row.sourcePath.trim();
+  });
+  return out;
+};
+
+const objectToRows = (obj) => {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return [];
+  return Object.entries(obj).map(([key, value]) =>
+    makeKvRow({
+      key,
+      value: typeof value === "string" ? value : JSON.stringify(value),
+      type: typeof value === "number" ? "number" : typeof value === "boolean" ? "boolean" : value === null ? "null" : "string",
+    })
   );
-  const [baseUrl, setBaseUrl] = useState("https://ksp-koskera.test/api");
-  const [token, setToken] = useState(
-    () => localStorage.getItem("ksp_token") || ""
+};
+
+const assertsToRows = (arr) => {
+  if (!Array.isArray(arr)) return [];
+  return arr.map((item) =>
+    makeAssertRow({
+      path: item.path || "status",
+      op: item.op || "eq",
+      value: item.value === undefined || item.value === null ? "" : String(item.value),
+      valueType:
+        typeof item.value === "number"
+          ? "number"
+          : typeof item.value === "boolean"
+            ? "boolean"
+            : item.value === null
+              ? "null"
+              : "string",
+    })
   );
-  const [lastResponse, setLastResponse] = useState(null);
-  const [download, setDownload] = useState(null);
+};
 
-  const [authNik, setAuthNik] = useState("");
-  const [register, setRegister] = useState(initialRegister);
-  const [login, setLogin] = useState(initialLogin);
+const saveMapToRows = (obj) => {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return [];
+  return Object.entries(obj).map(([varName, sourcePath]) =>
+    makeSaveRow({ varName, sourcePath: String(sourcePath) })
+  );
+};
 
-  const [memberPatch, setMemberPatch] = useState(initialMemberPatch);
-  const [memberApp, setMemberApp] = useState(initialMemberApp);
-  const [resignation, setResignation] = useState(initialResignation);
+const evaluateAssertions = (rules, context) => {
+  if (!Array.isArray(rules) || rules.length === 0) return { passed: true, items: [] };
 
-  const [submissionId, setSubmissionId] = useState("");
-  const [sign, setSign] = useState(initialSign);
-  const [documentId, setDocumentId] = useState("");
+  const items = rules.map((rule) => {
+    const path = rule?.path;
+    const op = (rule?.op || "eq").toLowerCase();
+    const expected = rule?.value;
+    const actual = getByPath(context, path);
+    let pass = false;
 
-  const [loanCreate, setLoanCreate] = useState(initialLoanCreate);
-  const [loanId, setLoanId] = useState("");
-  const [loanInstallmentsId, setLoanInstallmentsId] = useState("");
-
-  const [installmentId, setInstallmentId] = useState("");
-  const [payment, setPayment] = useState(initialPayment);
-  const [savingsHistory, setSavingsHistory] = useState(initialSavingsHistory);
-
-
-  const apiBase = useMemo(() => baseUrl.replace(/\/$/, ""), [baseUrl]);
-
-  useEffect(() => {
-    const handleHashChange = () => {
-      setPage(window.location.hash === "#/simulator" ? "simulator" : "testbench");
-    };
-    window.addEventListener("hashchange", handleHashChange);
-    return () => window.removeEventListener("hashchange", handleHashChange);
-  }, []);
-
-  const updateToken = (value) => {
-    setToken(value);
-    if (value) {
-      localStorage.setItem("ksp_token", value);
-    } else {
-      localStorage.removeItem("ksp_token");
+    if (op === "exists") pass = actual !== undefined && actual !== null;
+    if (op === "not_exists") pass = actual === undefined || actual === null;
+    if (op === "eq") pass = isEqual(actual, expected);
+    if (op === "neq") pass = !isEqual(actual, expected);
+    if (op === "contains") {
+      if (typeof actual === "string") pass = actual.includes(String(expected ?? ""));
+      if (Array.isArray(actual)) pass = actual.some((item) => isEqual(item, expected));
     }
-  };
-
-  const request = useCallback(
-    async (
-      path,
-      { method = "GET", body, isFormData = false, responseType = "json" } = {}
-    ) => {
-    const url = `${apiBase}${path}`;
-    const headers = {
-      Accept: "application/json",
-    };
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
+    if (["gt", "gte", "lt", "lte"].includes(op)) {
+      const a = Number(actual);
+      const b = Number(expected);
+      if (!Number.isNaN(a) && !Number.isNaN(b)) {
+        if (op === "gt") pass = a > b;
+        if (op === "gte") pass = a >= b;
+        if (op === "lt") pass = a < b;
+        if (op === "lte") pass = a <= b;
+      }
     }
-    let payload = undefined;
-    if (body !== undefined && body !== null) {
-      if (isFormData) {
-        payload = body;
-      } else {
-        headers["Content-Type"] = "application/json";
-        payload = JSON.stringify(body);
+    if (op === "match" && typeof actual === "string" && typeof expected === "string") {
+      try {
+        pass = new RegExp(expected).test(actual);
+      } catch {
+        pass = false;
       }
     }
 
-    const started = performance.now();
-    setDownload(null);
-    try {
-      const response = await fetch(url, {
-        method,
-        headers,
-        body: payload,
-      });
-      const duration = Math.round(performance.now() - started);
-      let data = null;
+    return { path, op, expected, actual, pass };
+  });
 
-      if (responseType === "blob") {
-        data = await response.blob();
-      } else {
-        const contentType = response.headers.get("content-type") || "";
-        if (contentType.includes("application/json")) {
-          data = await response.json();
-        } else {
-          data = await response.text();
+  return { passed: items.every((item) => item.pass), items };
+};
+
+const normalizeStep = (step) => {
+  if (step.headersRows) {
+    return createStep({
+      ...step,
+      headersRows: step.headersRows,
+      bodyRows: step.bodyRows,
+      assertRows: step.assertRows,
+      saveRows: step.saveRows,
+      id: step.id || makeId(),
+      collapsed: Boolean(step.collapsed),
+      status: step.status || "idle",
+      lastResult: step.lastResult || null,
+    });
+  }
+
+  const legacyHeaders = parseJson(step.headersText || "{}", {});
+  const legacyBody = parseJson(step.bodyText || "", {});
+  const legacyAssert = parseJson(step.assertText || "[]", []);
+  const legacySave = parseJson(step.saveText || "{}", {});
+
+  return createStep({
+    id: step.id || makeId(),
+    name: step.name,
+    method: step.method,
+    path: step.path,
+    headersRows: objectToRows(legacyHeaders),
+    bodyRows: objectToRows(legacyBody),
+    assertRows: assertsToRows(legacyAssert),
+    saveRows: saveMapToRows(legacySave),
+    collapsed: step.collapsed,
+    status: step.status,
+    lastResult: step.lastResult,
+  });
+};
+
+function Icon({ name }) {
+  const common = { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": "true" };
+  if (name === "play") return <svg {...common}><polygon points="5 3 19 12 5 21 5 3" /></svg>;
+  if (name === "plus") return <svg {...common}><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>;
+  if (name === "trash") return <svg {...common}><polyline points="3 6 5 6 21 6" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6M14 11v6" /><path d="M9 6V4h6v2" /></svg>;
+  if (name === "copy") return <svg {...common}><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>;
+  if (name === "refresh") return <svg {...common}><polyline points="23 4 23 10 17 10" /><polyline points="1 20 1 14 7 14" /><path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15" /></svg>;
+  if (name === "chevronDown") return <svg {...common}><polyline points="6 9 12 15 18 9" /></svg>;
+  if (name === "chevronRight") return <svg {...common}><polyline points="9 6 15 12 9 18" /></svg>;
+  if (name === "clear") return <svg {...common}><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>;
+  if (name === "settings") return <svg {...common}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.2a1.7 1.7 0 0 0-1.5 1z" /></svg>;
+  if (name === "bell") return <svg {...common}><path d="M18 8a6 6 0 1 0-12 0c0 7-3 7-3 7h18s-3 0-3-7" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>;
+  if (name === "terminal") return <svg {...common}><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></svg>;
+  if (name === "link") return <svg {...common}><path d="M10 13a5 5 0 0 1 0-7l2-2a5 5 0 0 1 7 7l-1 1" /><path d="M14 11a5 5 0 0 1 0 7l-2 2a5 5 0 0 1-7-7l1-1" /></svg>;
+  return <svg {...common}><circle cx="12" cy="12" r="9" /></svg>;
+}
+
+export default function App() {
+  const [baseUrl, setBaseUrl] = useState(() =>
+    readStorage(STORAGE_KEYS.baseUrl, "https://api.example.com")
+  );
+  const [baseVarsText, setBaseVarsText] = useState(() =>
+    readStorage(
+      STORAGE_KEYS.baseVars,
+      JSON.stringify({ email: "user@mail.com", password: "secret123" }, null, 2)
+    )
+  );
+  const [steps, setSteps] = useState(() => {
+    const stored = readJsonStorage(STORAGE_KEYS.steps, defaultSteps);
+    if (!Array.isArray(stored) || stored.length === 0) return defaultSteps;
+    return stored.map(normalizeStep);
+  });
+  const [runtimeVars, setRuntimeVars] = useState(() => parseJson(baseVarsText, {}) || {});
+  const [history, setHistory] = useState(() => readJsonStorage(STORAGE_KEYS.history, []));
+  const [error, setError] = useState("");
+  const [runningStepId, setRunningStepId] = useState("");
+  const [draggedStepId, setDraggedStepId] = useState("");
+  const [activeStepId, setActiveStepId] = useState("");
+  const [useDevProxy, setUseDevProxy] = useState(
+    () => readStorage(STORAGE_KEYS.useDevProxy, "1") === "1"
+  );
+  const [autoAuth, setAutoAuth] = useState(
+    () => readStorage(STORAGE_KEYS.autoAuth, "1") === "1"
+  );
+  const [environment, setEnvironment] = useState(() =>
+    readStorage(STORAGE_KEYS.environment, "Production")
+  );
+
+  const baseVarsParsed = useMemo(() => parseJson(baseVarsText, {}), [baseVarsText]);
+  const baseVarObject =
+    baseVarsParsed && !Array.isArray(baseVarsParsed) && typeof baseVarsParsed === "object"
+      ? baseVarsParsed
+      : {};
+  const globalVarKeys = Object.keys(baseVarObject);
+  const localVarKeys = Object.keys(runtimeVars || {}).filter(
+    (key) => !Object.hasOwn(baseVarObject, key) || !isEqual(baseVarObject[key], runtimeVars[key])
+  );
+
+  const persistSteps = (next) => {
+    setSteps(next);
+    localStorage.setItem(STORAGE_KEYS.steps, JSON.stringify(next));
+  };
+
+  const resetFlowState = (inputSteps = steps) =>
+    inputSteps.map((step) => ({ ...step, status: "idle", lastResult: null }));
+
+  const updateStep = (id, field, value) => {
+    persistSteps(steps.map((step) => (step.id === id ? { ...step, [field]: value } : step)));
+  };
+
+  const updateRow = (stepId, rowField, rowId, field, value) => {
+    const next = steps.map((step) => {
+      if (step.id !== stepId) return step;
+      return {
+        ...step,
+        [rowField]: step[rowField].map((row) => (row.id === rowId ? { ...row, [field]: value } : row)),
+      };
+    });
+    persistSteps(next);
+  };
+
+  const addSaveFromPath = (stepId, sourcePath) => {
+    const targetStep = steps.find((step) => step.id === stepId);
+    if (!targetStep) return;
+
+    const existingNames = new Set(targetStep.saveRows.map((row) => row.varName).filter(Boolean));
+    let baseName = toVarName(sourcePath);
+    let candidate = baseName;
+    let suffix = 2;
+    while (existingNames.has(candidate)) {
+      candidate = `${baseName}_${suffix}`;
+      suffix += 1;
+    }
+
+    const next = steps.map((step) =>
+      step.id === stepId
+        ? {
+            ...step,
+            saveRows: [...step.saveRows, makeSaveRow({ varName: candidate, sourcePath })],
+          }
+        : step
+    );
+    persistSteps(next);
+  };
+
+  const addRow = (stepId, rowField) => {
+    const factory =
+      rowField === "assertRows"
+        ? makeAssertRow
+        : rowField === "saveRows"
+          ? makeSaveRow
+          : makeKvRow;
+
+    const next = steps.map((step) =>
+      step.id === stepId ? { ...step, [rowField]: [...step[rowField], factory()] } : step
+    );
+    persistSteps(next);
+  };
+
+  const removeRow = (stepId, rowField, rowId) => {
+    const next = steps.map((step) =>
+      step.id === stepId
+        ? { ...step, [rowField]: step[rowField].filter((row) => row.id !== rowId) }
+        : step
+    );
+    persistSteps(next);
+  };
+
+  const addStepAfter = (index, template = null) => {
+    const next = [...steps];
+    const seed = template ? templates[template] : createStep({ name: `Step ${steps.length + 1}` });
+    next.splice(index + 1, 0, normalizeStep(seed));
+    persistSteps(next);
+  };
+
+  const duplicateStep = (index) => {
+    const source = steps[index];
+    const copy = normalizeStep({
+      ...source,
+      id: makeId(),
+      name: `${source.name} Copy`,
+      status: "idle",
+      lastResult: null,
+      headersRows: source.headersRows.map((row) => ({ ...row, id: makeId() })),
+      bodyRows: source.bodyRows.map((row) => ({ ...row, id: makeId() })),
+      assertRows: source.assertRows.map((row) => ({ ...row, id: makeId() })),
+      saveRows: source.saveRows.map((row) => ({ ...row, id: makeId() })),
+    });
+    const next = [...steps];
+    next.splice(index + 1, 0, copy);
+    persistSteps(resetFlowState(next));
+    setRuntimeVars(baseVarsParsed && !Array.isArray(baseVarsParsed) ? baseVarsParsed : {});
+  };
+
+  const removeStep = (id) => {
+    if (steps.length === 1) return;
+    const next = steps.filter((step) => step.id !== id);
+    persistSteps(resetFlowState(next));
+    setRuntimeVars(baseVarsParsed && !Array.isArray(baseVarsParsed) ? baseVarsParsed : {});
+  };
+
+  const toggleCollapse = (id) => {
+    persistSteps(
+      steps.map((step) => (step.id === id ? { ...step, collapsed: !step.collapsed } : step))
+    );
+  };
+
+  const clearHistory = () => {
+    setHistory([]);
+    localStorage.setItem(STORAGE_KEYS.history, JSON.stringify([]));
+  };
+
+  const resetSession = () => {
+    if (!baseVarsParsed || Array.isArray(baseVarsParsed)) {
+      setError("Base variables must be a valid JSON object.");
+      return;
+    }
+    setRuntimeVars(baseVarsParsed);
+    persistSteps(resetFlowState());
+    setError("");
+  };
+
+  const reorderSteps = (fromId, toId) => {
+    if (!fromId || !toId || fromId === toId) return;
+    const fromIndex = steps.findIndex((step) => step.id === fromId);
+    const toIndex = steps.findIndex((step) => step.id === toId);
+    if (fromIndex === -1 || toIndex === -1) return;
+
+    const next = [...steps];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+
+    persistSteps(resetFlowState(next));
+    setRuntimeVars(baseVarsParsed && !Array.isArray(baseVarsParsed) ? baseVarsParsed : {});
+    setError("");
+  };
+
+  const runStep = async (index) => {
+    const step = steps[index];
+
+    if (index > 0 && steps[index - 1].status !== "pass") {
+      setError("Run the previous step first until it passes.");
+      return;
+    }
+
+    if (!baseVarsParsed || Array.isArray(baseVarsParsed)) {
+      setError("Base variables must be a valid JSON object.");
+      return;
+    }
+
+    const mergedVars = { ...baseVarsParsed, ...runtimeVars };
+
+    const headersRaw = rowsToObject(step.headersRows, mergedVars);
+    const bodyRaw = rowsToObject(step.bodyRows, mergedVars);
+    const assertRaw = rowsToAssert(step.assertRows, mergedVars);
+    const saveRaw = rowsToSaveMap(step.saveRows);
+
+    const resolvedPath = replaceVarsInString(step.path, mergedVars);
+    const resolvedUrl = /^https?:\/\//i.test(resolvedPath)
+      ? resolvedPath
+      : `${baseUrl.replace(/\/$/, "")}/${resolvedPath.replace(/^\//, "")}`;
+    const requestUrl =
+      useDevProxy && import.meta.env.DEV
+        ? `/__api_proxy?url=${encodeURIComponent(resolvedUrl)}`
+        : resolvedUrl;
+
+    const resolvedHeaders = deepReplaceVars(headersRaw, mergedVars);
+    const resolvedBody = deepReplaceVars(bodyRaw, mergedVars);
+    const autoToken =
+      mergedVars.authToken || mergedVars.token || mergedVars.accessToken || null;
+    const hasAuthHeader = Object.keys(resolvedHeaders).some(
+      (key) => key.toLowerCase() === "authorization"
+    );
+    if (autoAuth && autoToken && !hasAuthHeader) {
+      resolvedHeaders.Authorization = `Bearer ${autoToken}`;
+    }
+
+    setRunningStepId(step.id);
+    setError("");
+
+    try {
+      const started = performance.now();
+      const responseRaw = await fetch(requestUrl, {
+        method: step.method,
+        headers: resolvedHeaders,
+        body:
+          Object.keys(resolvedBody).length > 0 && !["GET", "HEAD"].includes(step.method)
+            ? JSON.stringify(resolvedBody)
+            : undefined,
+      });
+      const durationMs = Math.round(performance.now() - started);
+      const text = await responseRaw.text();
+      const contentType = responseRaw.headers.get("content-type") || "";
+      const body = contentType.includes("application/json") ? parseJson(text, text) : text;
+      const headers = Object.fromEntries(responseRaw.headers.entries());
+      const looksLikeViteHtml =
+        typeof body === "string" &&
+        body.includes("/@vite/client") &&
+        body.includes("id=\"root\"");
+      if (looksLikeViteHtml) {
+        setError(
+          "Request is hitting the Vite frontend server, not your API. Check Base URL/Path (use your API host+port, not the frontend dev host)."
+        );
+      }
+
+      const responseScope = {
+        status: responseRaw.status,
+        ok: responseRaw.ok,
+        headers,
+        body,
+      };
+      const assertionResult = evaluateAssertions(assertRaw, responseScope);
+
+      const saved = {};
+      const nextRuntime = { ...runtimeVars };
+      for (const [varName, sourcePath] of Object.entries(saveRaw)) {
+        const value = getByPath(responseScope, sourcePath);
+        if (value !== undefined) {
+          nextRuntime[varName] = value;
+          saved[varName] = value;
         }
       }
-
-      const result = {
-        ok: response.ok,
-        status: response.status,
-        method,
-        url,
-        duration,
-        data,
-      };
-      setLastResponse(result);
-      return result;
-    } catch (error) {
-      const duration = Math.round(performance.now() - started);
-      const result = {
-        ok: false,
-        status: 0,
-        method,
-        url,
-        duration,
-        data: null,
-        error: error?.message || "Network error",
-      };
-      setLastResponse(result);
-      return result;
-    }
-    },
-    [apiBase, token]
-  );
-
-  const handleLogin = async () => {
-    const result = await request("/auth/login", {
-      method: "POST",
-      body: login,
-    });
-    if (result?.data?.token) {
-      updateToken(result.data.token);
-    }
-  };
-
-  const handleRegister = async () => {
-    const result = await request("/auth/register", {
-      method: "POST",
-      body: register,
-    });
-    if (result?.data?.token) {
-      updateToken(result.data.token);
-    }
-  };
-
-  const handleLogout = async () => {
-    await request("/auth/logout", { method: "POST" });
-    updateToken("");
-  };
-
-  const handleSignatureFile = (file) => {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      setSign((prev) => ({ ...prev, signature_base64: reader.result }));
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleDownloadDocument = async () => {
-    const result = await request(`/submissions/${documentId}/document`, {
-      method: "GET",
-      responseType: "blob",
-    });
-    if (result.ok) {
-      const blobUrl = URL.createObjectURL(result.data);
-      setDownload({
-        url: blobUrl,
-        name: `submission-${documentId}.pdf`,
+      const autoCaptured = collectAutoRuntime(responseScope);
+      Object.entries(autoCaptured).forEach(([varName, value]) => {
+        if (value === undefined || value === null || value === "") return;
+        if (!Object.hasOwn(nextRuntime, varName) || String(nextRuntime[varName]).trim() === "") {
+          nextRuntime[varName] = value;
+        }
+        if (!Object.hasOwn(saved, varName)) {
+          saved[varName] = value;
+        }
       });
+
+      const pass = responseRaw.ok && assertionResult.passed && !looksLikeViteHtml;
+      const resultPayload = {
+        method: step.method,
+        url: resolvedUrl,
+        requestUrl,
+        proxyEnabled: useDevProxy && import.meta.env.DEV,
+        status: responseRaw.status,
+        httpOk: responseRaw.ok,
+        assertionPassed: assertionResult.passed,
+        assertions: assertionResult.items,
+        durationMs,
+        responseHeaders: headers,
+        responseBody: body,
+        saved,
+        ranAt: new Date().toISOString(),
+      };
+
+      const nextSteps = steps.map((item, idx) =>
+        idx === index
+          ? {
+              ...item,
+              status: pass ? "pass" : "fail",
+              lastResult: resultPayload,
+            }
+          : item
+      );
+
+      persistSteps(nextSteps);
+      setRuntimeVars(nextRuntime);
+
+      const logEntry = {
+        id: makeId(),
+        stepName: step.name,
+        status: pass ? "PASS" : "FAIL",
+        code: responseRaw.status,
+        durationMs,
+        ranAt: resultPayload.ranAt,
+      };
+      const nextHistory = [logEntry, ...history].slice(0, 80);
+      setHistory(nextHistory);
+      localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(nextHistory));
+    } catch (runError) {
+      const msg = runError?.message || "Request failed.";
+      if (String(msg).toLowerCase().includes("failed to fetch")) {
+        setError(
+          "Failed to fetch. This is usually CORS, HTTPS, DNS, or network policy. Try enabling 'Use Dev Proxy' while running `npm run dev`."
+        );
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setRunningStepId("");
     }
   };
 
-  const handlePaymentSubmit = async () => {
-    const formData = new FormData();
-    if (payment.amount) formData.append("amount", payment.amount);
-    if (payment.paid_at) formData.append("paid_at", payment.paid_at);
-    if (payment.method) formData.append("method", payment.method);
-    if (payment.note) formData.append("note", payment.note);
-    if (payment.proof) formData.append("proof", payment.proof);
+  const canAddNext = steps[steps.length - 1]?.status === "pass";
+  const nextStepIndex = steps.findIndex((step) => step.status !== "pass");
+  const activeStepIndex =
+    steps.findIndex((step) => step.id === activeStepId) >= 0
+      ? steps.findIndex((step) => step.id === activeStepId)
+      : 0;
+  const activeStep = steps[activeStepIndex];
+  const previewRequestUrl = (() => {
+    if (!activeStep) return "";
+    if (!baseVarsParsed || Array.isArray(baseVarsParsed)) return "";
+    const mergedVars = { ...baseVarsParsed, ...runtimeVars };
+    const resolvedPath = replaceVarsInString(activeStep.path, mergedVars);
+    return /^https?:\/\//i.test(resolvedPath)
+      ? resolvedPath
+      : `${baseUrl.replace(/\/$/, "")}/${resolvedPath.replace(/^\//, "")}`;
+  })();
 
-    await request(`/installments/${installmentId}/payments`, {
-      method: "POST",
-      body: formData,
-      isFormData: true,
-    });
+  useEffect(() => {
+    if (!steps.length) return;
+    if (!activeStepId || !steps.some((step) => step.id === activeStepId)) {
+      setActiveStepId(steps[0].id);
+    }
+  }, [steps, activeStepId]);
+
+  const runFlow = async () => {
+    if (nextStepIndex === -1) {
+      setError("All steps are already passing.");
+      return;
+    }
+    await runStep(nextStepIndex);
   };
 
-  const tokenFromResponse =
-    lastResponse?.data?.token || lastResponse?.data?.access_token;
+  const addBaseVariable = () => {
+    if (!baseVarsParsed || Array.isArray(baseVarsParsed)) {
+      setError("Base variables must be a valid JSON object.");
+      return;
+    }
+    const next = { ...baseVarsParsed };
+    let key = "newVar";
+    let index = 1;
+    while (Object.hasOwn(next, key)) {
+      key = `newVar${index}`;
+      index += 1;
+    }
+    next[key] = "";
+    const serialized = JSON.stringify(next, null, 2);
+    setBaseVarsText(serialized);
+    localStorage.setItem(STORAGE_KEYS.baseVars, serialized);
+  };
 
   return (
-    <div className="app">
-      <div className="page-toggle">
-        <a
-          className={page === "testbench" ? "active" : ""}
-          href="#/"
-        >
-          Testbench
-        </a>
-        <a
-          className={page === "simulator" ? "active" : ""}
-          href="#/simulator"
-        >
-          Simulator
-        </a>
-      </div>
-      {page === "simulator" ? (
-        <Simulator
-          baseUrl={baseUrl}
-          setBaseUrl={setBaseUrl}
-          token={token}
-          updateToken={updateToken}
-          request={request}
-          lastResponse={lastResponse}
-          setLastResponse={setLastResponse}
-        />
-      ) : null}
-      {page !== "simulator" ? (
-      <>
-      <header className="hero">
-        <div>
-          <p className="eyebrow">KSP Koskera API Testbench</p>
-          <h1>Frontend ringkas untuk ngetes flow backend</h1>
-          <p className="lead">
-            Fokus ke flow auth, onboarding, submission, loan, installment, dan
-            savings. Semua request di sini pakai base URL dan token yang kamu
-            atur sendiri.
-          </p>
+    <div className="app-shell">
+      <header className="topbar panel">
+        <div className="brand">
+          <span className="brand-icon"><Icon name="terminal" /></span>
+          <h1>API Flow Runner</h1>
         </div>
-        <div className="hero-card">
-          <div className="field">
-            <label>Base URL</label>
-            <input
-              value={baseUrl}
-              onChange={(event) => setBaseUrl(event.target.value)}
-              placeholder="https://ksp-koskera.test/api"
-            />
-          </div>
-          <div className="field">
-            <label>Token</label>
-            <textarea
-              rows={3}
-              value={token}
-              onChange={(event) => updateToken(event.target.value)}
-              placeholder="Bearer token"
-            />
-          </div>
-          <div className="row">
-            <button
-              className="ghost"
-              type="button"
-              onClick={() => updateToken("")}
-            >
-              Clear Token
-            </button>
-            {tokenFromResponse ? (
-              <button
-                type="button"
-                onClick={() => updateToken(tokenFromResponse)}
-              >
-                Pakai Token Dari Response
-              </button>
-            ) : null}
-          </div>
+        <div className="top-actions">
+          <button type="button" className="icon-btn"><Icon name="settings" /></button>
+          <button type="button" className="icon-btn"><Icon name="bell" /></button>
+          <span className="avatar-dot" aria-hidden="true" />
         </div>
       </header>
 
       <div className="layout">
-        <main className="grid">
-          <section className="card">
-            <h2>Auth</h2>
+        <main className="main-pane">
+          <section className="panel command-panel">
+            <div className="command-grid">
+              <div className="field">
+                <label>Base URL</label>
+                <div className="input-with-icon">
+                  <span className="input-icon"><Icon name="link" /></span>
+                  <input
+                    value={baseUrl}
+                    onChange={(event) => {
+                      setBaseUrl(event.target.value);
+                      localStorage.setItem(STORAGE_KEYS.baseUrl, event.target.value);
+                    }}
+                    placeholder="https://api.example.com"
+                  />
+                </div>
+              </div>
+              <div className="field field-env">
+                <label>Environment</label>
+                <select
+                  value={environment}
+                  onChange={(event) => {
+                    setEnvironment(event.target.value);
+                    localStorage.setItem(STORAGE_KEYS.environment, event.target.value);
+                  }}
+                >
+                  <option value="Production">Production</option>
+                  <option value="Staging">Staging</option>
+                  <option value="Development">Development</option>
+                </select>
+              </div>
+              <button className="btn-add btn-top" type="button" onClick={addBaseVariable}>
+                <span className="btn-icon"><Icon name="plus" /></span>Add Variable
+              </button>
+              <button className="btn-run btn-top" type="button" onClick={runFlow}>
+                <span className="btn-icon"><Icon name="play" /></span>Run Flow
+              </button>
+            </div>
+
             <div className="field">
-              <label>Check NIK</label>
-              <div className="row">
+              <label>Base Variables (JSON)</label>
+              <textarea
+                rows={4}
+                value={baseVarsText}
+                onChange={(event) => {
+                  setBaseVarsText(event.target.value);
+                  localStorage.setItem(STORAGE_KEYS.baseVars, event.target.value);
+                }}
+              />
+            </div>
+
+            <div className="actions">
+              <button className="btn-neutral" type="button" onClick={resetSession}><span className="btn-icon"><Icon name="refresh" /></span>Reset Session</button>
+              <button className="chip-btn btn-template" type="button" onClick={() => addStepAfter(steps.length - 1, "login")}><span className="btn-icon"><Icon name="plus" /></span>Login Template</button>
+              <button className="chip-btn btn-template" type="button" onClick={() => addStepAfter(steps.length - 1, "profile")}><span className="btn-icon"><Icon name="plus" /></span>Profile Template</button>
+              <label className="proxy-toggle">
                 <input
-                  value={authNik}
-                  onChange={(event) => setAuthNik(event.target.value)}
-                  placeholder="3374xxxxxxxxxxxx"
+                  type="checkbox"
+                  checked={useDevProxy}
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setUseDevProxy(checked);
+                    localStorage.setItem(STORAGE_KEYS.useDevProxy, checked ? "1" : "0");
+                  }}
                 />
-                <button
-                  type="button"
-                  onClick={() =>
-                    request("/auth/check-nik", {
-                      method: "POST",
-                      body: { nik: authNik },
-                    })
-                  }
-                >
-                  POST /auth/check-nik
-                </button>
-              </div>
+                <span>Use Dev Proxy</span>
+              </label>
+              <label className="proxy-toggle">
+                <input
+                  type="checkbox"
+                  checked={autoAuth}
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setAutoAuth(checked);
+                    localStorage.setItem(STORAGE_KEYS.autoAuth, checked ? "1" : "0");
+                  }}
+                />
+                <span>Auto Bearer Auth</span>
+              </label>
             </div>
-
-            <div className="divider" />
-
-            <div className="field">
-              <label>Register</label>
-              <input
-                value={register.nik}
-                onChange={(event) =>
-                  setRegister((prev) => ({ ...prev, nik: event.target.value }))
-                }
-                placeholder="NIK"
-              />
-              <input
-                value={register.name}
-                onChange={(event) =>
-                  setRegister((prev) => ({ ...prev, name: event.target.value }))
-                }
-                placeholder="Nama"
-              />
-              <input
-                value={register.email}
-                onChange={(event) =>
-                  setRegister((prev) => ({ ...prev, email: event.target.value }))
-                }
-                placeholder="Email"
-                type="email"
-              />
-              <input
-                value={register.password}
-                onChange={(event) =>
-                  setRegister((prev) => ({
-                    ...prev,
-                    password: event.target.value,
-                  }))
-                }
-                placeholder="Password"
-                type="password"
-              />
-              <input
-                value={register.password_confirmation}
-                onChange={(event) =>
-                  setRegister((prev) => ({
-                    ...prev,
-                    password_confirmation: event.target.value,
-                  }))
-                }
-                placeholder="Konfirmasi Password"
-                type="password"
-              />
-              <div className="row">
-                <button type="button" onClick={handleRegister}>
-                  POST /auth/register
-                </button>
-                <button
-                  className="ghost"
-                  type="button"
-                  onClick={() => setRegister(initialRegister)}
-                >
-                  Reset
-                </button>
-              </div>
-            </div>
-
-            <div className="divider" />
-
-            <div className="field">
-              <label>Login</label>
-              <input
-                value={login.nik}
-                onChange={(event) =>
-                  setLogin((prev) => ({ ...prev, nik: event.target.value }))
-                }
-                placeholder="NIK"
-              />
-              <input
-                value={login.password}
-                onChange={(event) =>
-                  setLogin((prev) => ({
-                    ...prev,
-                    password: event.target.value,
-                  }))
-                }
-                placeholder="Password"
-                type="password"
-              />
-              <div className="row">
-                <button type="button" onClick={handleLogin}>
-                  POST /auth/login
-                </button>
-                <button className="ghost" type="button" onClick={handleLogout}>
-                  POST /auth/logout
-                </button>
-                <button
-                  className="ghost"
-                  type="button"
-                  onClick={() => request("/auth/me")}
-                >
-                  GET /auth/me
-                </button>
-              </div>
-            </div>
+            {previewRequestUrl ? <p className="meta">Active step target URL: {previewRequestUrl}</p> : null}
+            {error ? <p className="error">{error}</p> : null}
           </section>
 
-          <section className="card">
-            <h2>Onboarding</h2>
-            <p className="hint">
-              Cek langkah onboarding terbaru untuk user aktif.
-            </p>
-            <button type="button" onClick={() => request("/onboarding")}>
-              GET /onboarding
+          <section className="step-flow">
+            {steps.map((step, index) => {
+              const isActive = step.id === activeStep?.id;
+              const isRunning = runningStepId === step.id;
+              const stepStatus = step.status === "pass" ? "ok" : step.status === "fail" ? "bad" : "neutral";
+              return (
+                <section
+                  key={step.id}
+                  className={`panel step-card ${isActive ? "active" : ""} ${draggedStepId === step.id ? "dragging" : ""}`}
+                  draggable
+                  onDragStart={() => setDraggedStepId(step.id)}
+                  onDragEnd={() => setDraggedStepId("")}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={() => {
+                    reorderSteps(draggedStepId, step.id);
+                    setDraggedStepId("");
+                  }}
+                >
+                  <div
+                    className="flow-step-head"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      if (!isActive) {
+                        setActiveStepId(step.id);
+                        if (step.collapsed) toggleCollapse(step.id);
+                        return;
+                      }
+                      toggleCollapse(step.id);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        if (!isActive) {
+                          setActiveStepId(step.id);
+                          if (step.collapsed) toggleCollapse(step.id);
+                          return;
+                        }
+                        toggleCollapse(step.id);
+                      }
+                    }}
+                  >
+                    <div className="flow-step-main">
+                      <span className={`step-index ${stepStatus}`}>{index + 1}</span>
+                      <span className={`method-tag method-${step.method.toLowerCase()}`}>{step.method}</span>
+                      <strong>{step.path}</strong>
+                      <span className="meta">- {step.name}</span>
+                    </div>
+                    <div className="flow-step-state">
+                      <span className={`pill ${stepStatus}`}>
+                        {step.lastResult ? `${step.lastResult.status} ${step.status === "pass" ? "OK" : ""}`.trim() : step.status.toUpperCase()}
+                      </span>
+                      <span className="meta">{step.lastResult?.durationMs ? `${step.lastResult.durationMs}ms` : ""}</span>
+                      <span className="step-chevron" aria-hidden="true">
+                        <Icon name={step.collapsed ? "chevronRight" : "chevronDown"} />
+                      </span>
+                    </div>
+                  </div>
+
+                  {isActive && !step.collapsed ? (
+                    <>
+                      <div className="actions compact">
+                        <button className="ghost btn-neutral" type="button" onClick={() => duplicateStep(index)}><span className="btn-icon"><Icon name="copy" /></span>Duplicate</button>
+                        <button className="ghost btn-add" type="button" onClick={() => addStepAfter(index)} disabled={step.status !== "pass"}><span className="btn-icon"><Icon name="plus" /></span>Add After</button>
+                        <button className="btn-danger" type="button" onClick={() => removeStep(step.id)} disabled={steps.length === 1}><span className="btn-icon"><Icon name="trash" /></span>Remove</button>
+                        <button className="btn-run" type="button" onClick={() => runStep(index)} disabled={isRunning}><span className="btn-icon"><Icon name="play" /></span>{isRunning ? "Running..." : "Run Step"}</button>
+                      </div>
+
+                      <div className="request-row">
+                        <select value={step.method} onChange={(event) => updateStep(step.id, "method", event.target.value)}>
+                          {methods.map((method) => (
+                            <option key={method} value={method}>{method}</option>
+                          ))}
+                        </select>
+                        <input value={step.path} onChange={(event) => updateStep(step.id, "path", event.target.value)} placeholder="/auth/me" />
+                      </div>
+
+                      <div className="field">
+                        <label>Step Name</label>
+                        <input value={step.name} onChange={(event) => updateStep(step.id, "name", event.target.value)} />
+                      </div>
+
+                      <div className="dual-grid">
+                        <div className="builder-section">
+                          <div className="builder-header">
+                            <h3>Headers Builder</h3>
+                            <button className="chip-btn btn-add" type="button" onClick={() => addRow(step.id, "headersRows")}><span className="btn-icon"><Icon name="plus" /></span>Header</button>
+                          </div>
+                          <div className="row-stack">
+                            {step.headersRows.map((row) => (
+                              <div key={row.id} className="row-item row-headers">
+                                <select
+                                  value={STANDARD_HEADERS.includes(row.key) ? row.key : "__custom__"}
+                                  onChange={(event) => {
+                                    const value = event.target.value;
+                                    if (value === "__custom__") {
+                                      if (STANDARD_HEADERS.includes(row.key)) {
+                                        updateRow(step.id, "headersRows", row.id, "key", "");
+                                      }
+                                    } else {
+                                      updateRow(step.id, "headersRows", row.id, "key", value);
+                                    }
+                                  }}
+                                >
+                                  {STANDARD_HEADERS.map((header) => (
+                                    <option key={header} value={header}>{header}</option>
+                                  ))}
+                                  <option value="__custom__">Custom Header...</option>
+                                </select>
+                                {STANDARD_HEADERS.includes(row.key) ? null : (
+                                  <input
+                                    placeholder="Custom Header Key"
+                                    value={row.key}
+                                    onChange={(event) => updateRow(step.id, "headersRows", row.id, "key", event.target.value)}
+                                  />
+                                )}
+                                <input placeholder="Header Value" value={row.value} onChange={(event) => updateRow(step.id, "headersRows", row.id, "value", event.target.value)} />
+                                <button className="btn-danger" type="button" onClick={() => removeRow(step.id, "headersRows", row.id)}><Icon name="clear" /></button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="builder-section">
+                          <div className="builder-header">
+                            <h3>Assertion Builder</h3>
+                            <button className="chip-btn btn-add" type="button" onClick={() => addRow(step.id, "assertRows")}><span className="btn-icon"><Icon name="plus" /></span>Assertion</button>
+                          </div>
+                          <div className="row-stack">
+                            {step.assertRows.map((row) => (
+                              <div key={row.id} className="row-item row-assert">
+                                <input placeholder="Path (status/body.user.id)" value={row.path} onChange={(event) => updateRow(step.id, "assertRows", row.id, "path", event.target.value)} />
+                                <select value={row.op} onChange={(event) => updateRow(step.id, "assertRows", row.id, "op", event.target.value)}>
+                                  <option value="eq">eq</option>
+                                  <option value="neq">neq</option>
+                                  <option value="exists">exists</option>
+                                  <option value="not_exists">not_exists</option>
+                                  <option value="contains">contains</option>
+                                  <option value="gt">gt</option>
+                                  <option value="gte">gte</option>
+                                  <option value="lt">lt</option>
+                                  <option value="lte">lte</option>
+                                  <option value="match">match</option>
+                                </select>
+                                <input placeholder="Expected" value={row.value} onChange={(event) => updateRow(step.id, "assertRows", row.id, "value", event.target.value)} />
+                                <select value={row.valueType} onChange={(event) => updateRow(step.id, "assertRows", row.id, "valueType", event.target.value)}>
+                                  {valueTypes.map((type) => (
+                                    <option key={type} value={type}>{type}</option>
+                                  ))}
+                                </select>
+                                <button className="btn-danger" type="button" onClick={() => removeRow(step.id, "assertRows", row.id)}><Icon name="clear" /></button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="dual-grid">
+                        <div className="builder-section">
+                          <div className="builder-header">
+                            <h3>Body Builder</h3>
+                            <button className="chip-btn btn-add" type="button" onClick={() => addRow(step.id, "bodyRows")}><span className="btn-icon"><Icon name="plus" /></span>Field</button>
+                          </div>
+                          <div className="row-stack">
+                            {step.bodyRows.map((row) => (
+                              <div key={row.id} className="row-item row-body">
+                                <input placeholder="Field" value={row.key} onChange={(event) => updateRow(step.id, "bodyRows", row.id, "key", event.target.value)} />
+                                <input placeholder="Value" value={row.value} onChange={(event) => updateRow(step.id, "bodyRows", row.id, "value", event.target.value)} />
+                                <select value={row.type} onChange={(event) => updateRow(step.id, "bodyRows", row.id, "type", event.target.value)}>
+                                  {valueTypes.map((type) => (
+                                    <option key={type} value={type}>{type}</option>
+                                  ))}
+                                </select>
+                                <button className="btn-danger" type="button" onClick={() => removeRow(step.id, "bodyRows", row.id)}><Icon name="clear" /></button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="builder-section">
+                          <div className="builder-header">
+                            <h3>Save Variables Builder</h3>
+                            <button className="chip-btn btn-add" type="button" onClick={() => addRow(step.id, "saveRows")}><span className="btn-icon"><Icon name="plus" /></span>Save Map</button>
+                          </div>
+                          <div className="row-stack">
+                            {step.saveRows.map((row) => (
+                              <div key={row.id} className="row-item row-save">
+                                <input placeholder="Var Name (token)" value={row.varName} onChange={(event) => updateRow(step.id, "saveRows", row.id, "varName", event.target.value)} />
+                                <input placeholder="Source Path (body.token)" value={row.sourcePath} onChange={(event) => updateRow(step.id, "saveRows", row.id, "sourcePath", event.target.value)} />
+                                <button className="btn-danger" type="button" onClick={() => removeRow(step.id, "saveRows", row.id)}><Icon name="clear" /></button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {step.lastResult ? (
+                        <>
+                          <p className="meta">{step.lastResult.method} {step.lastResult.url} · {step.lastResult.durationMs} ms</p>
+                          <p className="meta">
+                            Transport: {step.lastResult.proxyEnabled ? "Dev Proxy" : "Direct"} · Request URL: {step.lastResult.requestUrl}
+                          </p>
+                          <p className="meta">HTTP: {step.lastResult.httpOk ? "OK" : "FAIL"} · Assertions: {step.lastResult.assertionPassed ? "PASS" : "FAIL"}</p>
+                          <div className="builder-section response-picker">
+                            <div className="builder-header">
+                              <h3>Response Field Picker</h3>
+                              <p className="hint">Click a field to auto-add it to Save Variables.</p>
+                            </div>
+                            <div className="picker-grid">
+                              {[{ path: "status", preview: String(step.lastResult.status) }]
+                                .concat(collectPickablePaths(step.lastResult.responseBody, "body"))
+                                .concat(collectPickablePaths(step.lastResult.responseHeaders, "headers"))
+                                .slice(0, 70)
+                                .map((item) => (
+                                  <button
+                                    key={item.path}
+                                    type="button"
+                                    className="picker-btn btn-neutral"
+                                    onClick={() => addSaveFromPath(step.id, item.path)}
+                                    title={`Save from ${item.path}`}
+                                  >
+                                    <span>{item.path}</span>
+                                    <small>{item.preview}</small>
+                                  </button>
+                                ))}
+                            </div>
+                          </div>
+                          <h3>Assertions</h3>
+                          <pre>{pretty(step.lastResult.assertions)}</pre>
+                          <h3>Saved Variables</h3>
+                          <pre>{pretty(step.lastResult.saved)}</pre>
+                          <h3>Response Body</h3>
+                          <pre>{pretty(step.lastResult.responseBody)}</pre>
+                        </>
+                      ) : null}
+                    </>
+                  ) : null}
+                </section>
+              );
+            })}
+
+            <button
+              className="add-step-tile"
+              type="button"
+              onClick={() => canAddNext && addStepAfter(steps.length - 1)}
+              disabled={!canAddNext}
+            >
+              <span className="btn-icon"><Icon name="plus" /></span>Add New Step
             </button>
           </section>
-
-          <section className="card">
-            <h2>Member</h2>
-            <div className="field">
-              <label>Update Profil (PATCH /member/me)</label>
-              <input
-                value={memberPatch.jenis_kelamin}
-                onChange={(event) =>
-                  setMemberPatch((prev) => ({
-                    ...prev,
-                    jenis_kelamin: event.target.value,
-                  }))
-                }
-                placeholder="Jenis kelamin (L/P)"
-              />
-              <input
-                value={memberPatch.nama_pasangan}
-                onChange={(event) =>
-                  setMemberPatch((prev) => ({
-                    ...prev,
-                    nama_pasangan: event.target.value,
-                  }))
-                }
-                placeholder="Nama pasangan"
-              />
-              <input
-                value={memberPatch.alamat}
-                onChange={(event) =>
-                  setMemberPatch((prev) => ({
-                    ...prev,
-                    alamat: event.target.value,
-                  }))
-                }
-                placeholder="Alamat"
-              />
-              <input
-                value={memberPatch.phone}
-                onChange={(event) =>
-                  setMemberPatch((prev) => ({
-                    ...prev,
-                    phone: event.target.value,
-                  }))
-                }
-                placeholder="Phone"
-              />
-              <div className="row">
-                <button
-                  type="button"
-                  onClick={() =>
-                    request("/member/me", {
-                      method: "PATCH",
-                      body: memberPatch,
-                    })
-                  }
-                >
-                  PATCH /member/me
-                </button>
-                <button
-                  className="ghost"
-                  type="button"
-                  onClick={() => setMemberPatch(initialMemberPatch)}
-                >
-                  Reset
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section className="card">
-            <h2>Member Application</h2>
-            <div className="field">
-              <label>Pengajuan Anggota Baru</label>
-              <input
-                value={memberApp.nik}
-                onChange={(event) =>
-                  setMemberApp((prev) => ({ ...prev, nik: event.target.value }))
-                }
-                placeholder="NIK"
-              />
-              <input
-                value={memberApp.nama}
-                onChange={(event) =>
-                  setMemberApp((prev) => ({
-                    ...prev,
-                    nama: event.target.value,
-                  }))
-                }
-                placeholder="Nama"
-              />
-              <input
-                value={memberApp.jenis_kelamin}
-                onChange={(event) =>
-                  setMemberApp((prev) => ({
-                    ...prev,
-                    jenis_kelamin: event.target.value,
-                  }))
-                }
-                placeholder="Jenis kelamin (L/P)"
-              />
-              <input
-                value={memberApp.ruang}
-                onChange={(event) =>
-                  setMemberApp((prev) => ({
-                    ...prev,
-                    ruang: event.target.value,
-                  }))
-                }
-                placeholder="Ruang"
-              />
-              <input
-                value={memberApp.tempat_lahir}
-                onChange={(event) =>
-                  setMemberApp((prev) => ({
-                    ...prev,
-                    tempat_lahir: event.target.value,
-                  }))
-                }
-                placeholder="Tempat lahir"
-              />
-              <input
-                value={memberApp.tanggal_lahir}
-                onChange={(event) =>
-                  setMemberApp((prev) => ({
-                    ...prev,
-                    tanggal_lahir: event.target.value,
-                  }))
-                }
-                placeholder="Tanggal lahir"
-                type="date"
-              />
-              <input
-                value={memberApp.alamat}
-                onChange={(event) =>
-                  setMemberApp((prev) => ({
-                    ...prev,
-                    alamat: event.target.value,
-                  }))
-                }
-                placeholder="Alamat"
-              />
-              <textarea
-                rows={3}
-                value={memberApp.alasan}
-                onChange={(event) =>
-                  setMemberApp((prev) => ({
-                    ...prev,
-                    alasan: event.target.value,
-                  }))
-                }
-                placeholder="Alasan"
-              />
-              <input
-                value={memberApp.nama_pasangan}
-                onChange={(event) =>
-                  setMemberApp((prev) => ({
-                    ...prev,
-                    nama_pasangan: event.target.value,
-                  }))
-                }
-                placeholder="Nama pasangan"
-              />
-              <input
-                value={memberApp.nik_pasangan}
-                onChange={(event) =>
-                  setMemberApp((prev) => ({
-                    ...prev,
-                    nik_pasangan: event.target.value,
-                  }))
-                }
-                placeholder="NIK pasangan"
-              />
-              <div className="row">
-                <button
-                  type="button"
-                  onClick={() =>
-                    request("/member-applications", {
-                      method: "POST",
-                      body: memberApp,
-                    })
-                  }
-                >
-                  POST /member-applications
-                </button>
-                <button
-                  className="ghost"
-                  type="button"
-                  onClick={() => request("/member-applications/me")}
-                >
-                  GET /member-applications/me
-                </button>
-                <button
-                  className="ghost"
-                  type="button"
-                  onClick={() =>
-                    request("/submissions/member-applications/me/latest")
-                  }
-                >
-                  GET /submissions/member-applications/me/latest
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section className="card">
-            <h2>Member Resignation</h2>
-            <div className="field">
-              <label>Pengunduran Diri</label>
-              <textarea
-                rows={3}
-                value={resignation.reason}
-                onChange={(event) =>
-                  setResignation((prev) => ({
-                    ...prev,
-                    reason: event.target.value,
-                  }))
-                }
-                placeholder="Alasan pengunduran diri"
-              />
-              <div className="row">
-                <button
-                  type="button"
-                  onClick={() =>
-                    request("/member-resignations", {
-                      method: "POST",
-                      body: resignation,
-                    })
-                  }
-                >
-                  POST /member-resignations
-                </button>
-                <button
-                  className="ghost"
-                  type="button"
-                  onClick={() => request("/member-resignations/me")}
-                >
-                  GET /member-resignations/me
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section className="card">
-            <h2>Submission</h2>
-            <div className="field">
-              <label>Get Submission</label>
-              <div className="row">
-                <input
-                  value={submissionId}
-                  onChange={(event) => setSubmissionId(event.target.value)}
-                  placeholder="Submission ID"
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    request(`/submissions/${submissionId}`, {
-                      method: "GET",
-                    })
-                  }
-                >
-                  GET /submissions/{`{id}`}
-                </button>
-              </div>
-            </div>
-
-            <div className="divider" />
-
-            <div className="field">
-              <label>Sign Submission</label>
-              <input
-                value={sign.id}
-                onChange={(event) =>
-                  setSign((prev) => ({ ...prev, id: event.target.value }))
-                }
-                placeholder="Submission ID"
-              />
-              <select
-                value={sign.role}
-                onChange={(event) =>
-                  setSign((prev) => ({ ...prev, role: event.target.value }))
-                }
-              >
-                <option value="pemohon">pemohon</option>
-                <option value="suami_istri">suami_istri</option>
-              </select>
-              <textarea
-                rows={3}
-                value={sign.signature_base64}
-                onChange={(event) =>
-                  setSign((prev) => ({
-                    ...prev,
-                    signature_base64: event.target.value,
-                  }))
-                }
-                placeholder="signature_base64 (data:image/png;base64,...)"
-              />
-              <input
-                value={sign.signer_name}
-                onChange={(event) =>
-                  setSign((prev) => ({
-                    ...prev,
-                    signer_name: event.target.value,
-                  }))
-                }
-                placeholder="Nama penanda tangan"
-              />
-              <input
-                value={sign.device}
-                onChange={(event) =>
-                  setSign((prev) => ({ ...prev, device: event.target.value }))
-                }
-                placeholder="Device info"
-              />
-              <div className="row">
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={(event) =>
-                    handleSignatureFile(event.target.files?.[0])
-                  }
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    request(`/submissions/${sign.id}/sign`, {
-                      method: "POST",
-                      body: {
-                        role: sign.role,
-                        signature_base64: sign.signature_base64,
-                        signer_name: sign.signer_name || undefined,
-                        device_info: { device: sign.device },
-                      },
-                    })
-                  }
-                >
-                  POST /submissions/{`{id}`}/sign
-                </button>
-              </div>
-            </div>
-
-            <div className="divider" />
-
-            <div className="field">
-              <label>Download Dokumen (PDF)</label>
-              <div className="row">
-                <input
-                  value={documentId}
-                  onChange={(event) => setDocumentId(event.target.value)}
-                  placeholder="Submission ID"
-                />
-                <button type="button" onClick={handleDownloadDocument}>
-                  GET /submissions/{`{id}`}/document
-                </button>
-              </div>
-              {download ? (
-                <a className="download" href={download.url} download={download.name}>
-                  Download {download.name}
-                </a>
-              ) : null}
-            </div>
-          </section>
-
-          <section className="card">
-            <h2>Loans</h2>
-            <div className="field">
-              <label>Ajukan Pinjaman</label>
-              <textarea
-                rows={2}
-                value={loanCreate.alasan}
-                onChange={(event) =>
-                  setLoanCreate((prev) => ({
-                    ...prev,
-                    alasan: event.target.value,
-                  }))
-                }
-                placeholder="Alasan"
-              />
-              <input
-                value={loanCreate.nominal_pinjaman}
-                onChange={(event) =>
-                  setLoanCreate((prev) => ({
-                    ...prev,
-                    nominal_pinjaman: event.target.value,
-                  }))
-                }
-                placeholder="Nominal pinjaman"
-                type="number"
-              />
-              <input
-                value={loanCreate.jangka_waktu}
-                onChange={(event) =>
-                  setLoanCreate((prev) => ({
-                    ...prev,
-                    jangka_waktu: event.target.value,
-                  }))
-                }
-                placeholder="Jangka waktu (bulan)"
-                type="number"
-              />
-              <input
-                value={loanCreate.biaya_penundaan_persen}
-                onChange={(event) =>
-                  setLoanCreate((prev) => ({
-                    ...prev,
-                    biaya_penundaan_persen: event.target.value,
-                  }))
-                }
-                placeholder="Biaya penundaan persen"
-                type="number"
-              />
-              <div className="row">
-                <button
-                  type="button"
-                  onClick={() =>
-                    request("/loans", { method: "POST", body: loanCreate })
-                  }
-                >
-                  POST /loans
-                </button>
-                <button
-                  className="ghost"
-                  type="button"
-                  onClick={() => request("/loans/me")}
-                >
-                  GET /loans/me
-                </button>
-                <button
-                  className="ghost"
-                  type="button"
-                  onClick={() => request("/loans/me/latest")}
-                >
-                  GET /loans/me/latest
-                </button>
-              </div>
-            </div>
-
-            <div className="divider" />
-
-            <div className="field">
-              <label>Loan by ID</label>
-              <div className="row">
-                <input
-                  value={loanId}
-                  onChange={(event) => setLoanId(event.target.value)}
-                  placeholder="Loan ID"
-                />
-                <button type="button" onClick={() => request(`/loans/${loanId}`)}>
-                  GET /loans/{`{id}`}
-                </button>
-                <button
-                  className="ghost"
-                  type="button"
-                  onClick={() =>
-                    request(`/loans/${loanId}/cancel`, { method: "PATCH" })
-                  }
-                >
-                  PATCH /loans/{`{id}`}/cancel
-                </button>
-              </div>
-            </div>
-
-            <div className="divider" />
-
-            <div className="field">
-              <label>Installments by Loan ID</label>
-              <div className="row">
-                <input
-                  value={loanInstallmentsId}
-                  onChange={(event) => setLoanInstallmentsId(event.target.value)}
-                  placeholder="Loan ID"
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    request(`/loans/${loanInstallmentsId}/installments`)
-                  }
-                >
-                  GET /loans/{`{id}`}/installments
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section className="card">
-            <h2>Installments</h2>
-            <div className="field">
-              <label>Detail Installment</label>
-              <div className="row">
-                <input
-                  value={installmentId}
-                  onChange={(event) => setInstallmentId(event.target.value)}
-                  placeholder="Installment ID"
-                />
-                <button
-                  type="button"
-                  onClick={() => request(`/installments/${installmentId}`)}
-                >
-                  GET /installments/{`{id}`}
-                </button>
-              </div>
-            </div>
-
-            <div className="divider" />
-
-            <div className="field">
-              <label>Upload Pembayaran</label>
-              <input
-                value={payment.amount}
-                onChange={(event) =>
-                  setPayment((prev) => ({
-                    ...prev,
-                    amount: event.target.value,
-                  }))
-                }
-                placeholder="Amount"
-                type="number"
-              />
-              <input
-                value={payment.paid_at}
-                onChange={(event) =>
-                  setPayment((prev) => ({
-                    ...prev,
-                    paid_at: event.target.value,
-                  }))
-                }
-                type="datetime-local"
-              />
-              <select
-                value={payment.method}
-                onChange={(event) =>
-                  setPayment((prev) => ({
-                    ...prev,
-                    method: event.target.value,
-                  }))
-                }
-              >
-                <option value="transfer">transfer</option>
-                <option value="potong_gaji">potong_gaji</option>
-                <option value="cash">cash</option>
-              </select>
-              <input
-                value={payment.note}
-                onChange={(event) =>
-                  setPayment((prev) => ({ ...prev, note: event.target.value }))
-                }
-                placeholder="Note"
-              />
-              <input
-                type="file"
-                onChange={(event) =>
-                  setPayment((prev) => ({
-                    ...prev,
-                    proof: event.target.files?.[0] || null,
-                  }))
-                }
-              />
-              <div className="row">
-                <button type="button" onClick={handlePaymentSubmit}>
-                  POST /installments/{`{id}`}/payments
-                </button>
-                <button
-                  className="ghost"
-                  type="button"
-                  onClick={() => setPayment(initialPayment)}
-                >
-                  Reset
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section className="card">
-            <h2>Savings</h2>
-            <div className="row">
-              <button type="button" onClick={() => request("/savings/summary")}>
-                GET /savings/summary
-              </button>
-              <button
-                className="ghost"
-                type="button"
-                onClick={() =>
-                  request(
-                    `/savings/history?month=${savingsHistory.month}&year=${savingsHistory.year}`
-                  )
-                }
-              >
-                GET /savings/history
-              </button>
-            </div>
-            <div className="field">
-              <label>History Filter</label>
-              <div className="row">
-                <input
-                  value={savingsHistory.month}
-                  onChange={(event) =>
-                    setSavingsHistory((prev) => ({
-                      ...prev,
-                      month: event.target.value,
-                    }))
-                  }
-                  placeholder="Month"
-                  type="number"
-                />
-                <input
-                  value={savingsHistory.year}
-                  onChange={(event) =>
-                    setSavingsHistory((prev) => ({
-                      ...prev,
-                      year: event.target.value,
-                    }))
-                  }
-                  placeholder="Year"
-                  type="number"
-                />
-              </div>
-            </div>
-          </section>
-
         </main>
 
-        <aside className="response">
-          <div className="response-header">
-            <h3>Response Terakhir</h3>
-            {lastResponse ? (
-              <span className={`pill ${lastResponse.ok ? "ok" : "error"}`}>
-                {`${lastResponse.status || "ERR"}`}
-              </span>
-            ) : null}
-          </div>
-          {lastResponse ? (
-            <>
-              <p className="meta">
-                {lastResponse.method} {lastResponse.url}
-              </p>
-              <p className="meta">Durasi: {lastResponse.duration} ms</p>
-              {lastResponse.error ? (
-                <p className="error">{lastResponse.error}</p>
-              ) : null}
-              <pre>{formatJson(lastResponse.data)}</pre>
-            </>
-          ) : (
-            <p className="hint">Jalankan request pertama untuk melihat hasil.</p>
-          )}
+        <aside className="panel right-sidebar">
+          <section>
+            <div className="panel-header">
+              <h2>Runtime Context</h2>
+              <span className="pill neutral">{Object.keys(runtimeVars || {}).length} vars</span>
+            </div>
+            <div className="runtime-group">
+              <h3>Global Variables</h3>
+              <div className="chip-row">
+                {globalVarKeys.length === 0 ? <span className="hint">No global variables.</span> : null}
+                {globalVarKeys.map((key) => (
+                  <span key={key} className="chip">{key}</span>
+                ))}
+              </div>
+            </div>
+            <div className="runtime-group">
+              <h3>Flow Variables</h3>
+              <div className="chip-row">
+                {localVarKeys.length === 0 ? <span className="hint">No flow variables yet.</span> : null}
+                {localVarKeys.map((key) => (
+                  <span key={key} className="chip">{key}</span>
+                ))}
+              </div>
+            </div>
+            <pre>{pretty(runtimeVars)}</pre>
+          </section>
+
+          <section className="history-block">
+            <div className="panel-header">
+              <h2>Execution History</h2>
+            </div>
+            <div className="list">
+              {history.length === 0 ? <p className="hint">No execution history yet.</p> : null}
+              {history.map((item) => (
+                <div className="list-item" key={item.id}>
+                  <div className="panel-header">
+                    <strong>{item.stepName}</strong>
+                    <span className={`pill ${item.status === "PASS" ? "ok" : "bad"}`}>{item.status}</span>
+                  </div>
+                  <p className="meta">{item.code} · {item.durationMs} ms</p>
+                  <p className="meta">{new Date(item.ranAt).toLocaleString()}</p>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          <button className="btn-neutral clear-history" type="button" onClick={clearHistory}>
+            <span className="btn-icon"><Icon name="clear" /></span>Clear History
+          </button>
         </aside>
       </div>
-      </>
-      ) : null}
     </div>
   );
 }

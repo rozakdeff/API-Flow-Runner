@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 const STEP_TO_VIEW = {
   apply_member: "apply_member",
   sign_member_application: "sign_member_application",
+  sign_resignation: "sign_resignation",
   create_loan: "create_loan",
   sign_loan: "sign_loan",
   home_member: "home",
@@ -36,11 +37,13 @@ export default function Simulator({
     alamat: "",
     phone: "",
   });
+  const [memberMe, setMemberMe] = useState(null);
+  const [rooms, setRooms] = useState([]);
   const [memberApp, setMemberApp] = useState({
     nik: "",
     nama: "",
     jenis_kelamin: "",
-    ruang: "",
+    room_id: "",
     tempat_lahir: "",
     tanggal_lahir: "",
     alamat: "",
@@ -114,6 +117,30 @@ export default function Simulator({
     return res?.data;
   };
 
+  const loadMemberMe = async () => {
+    setBusy("memberMe", true);
+    const res = await request("/member/me");
+    setMemberMe(res?.data || null);
+    const m = res?.data?.member || {};
+    const u = res?.data?.user || {};
+    setMemberPatch((prev) => ({
+      jenis_kelamin: prev.jenis_kelamin || m.jenis_kelamin || "",
+      nama_pasangan: prev.nama_pasangan || m.nama_pasangan || "",
+      alamat: prev.alamat || m.alamat || "",
+      phone: prev.phone || u.phone || "",
+    }));
+    setBusy("memberMe", false);
+    return res?.data;
+  };
+
+  const loadRooms = async () => {
+    setBusy("rooms", true);
+    const res = await request("/rooms");
+    setRooms(res?.data?.data || []);
+    setBusy("rooms", false);
+    return res?.data?.data || [];
+  };
+
   const loadMemberLatest = async () => {
     setBusy("memberLatest", true);
     const res = await request("/member-applications/me");
@@ -122,10 +149,13 @@ export default function Simulator({
     return res?.data;
   };
 
-  const loadResignationLatest = async () => {
+  const loadResignationLatest = async ({ setSignId = false } = {}) => {
     setBusy("resignationLatest", true);
     const res = await request("/member-resignations/me");
     setResignationLatest(res?.data || null);
+    if (setSignId && res?.data?.submission?.id) {
+      setSign((prev) => ({ ...prev, id: String(res.data.submission.id) }));
+    }
     setBusy("resignationLatest", false);
     return res?.data;
   };
@@ -162,7 +192,11 @@ export default function Simulator({
     if (!loanId) return null;
     setBusy("installments", true);
     const res = await request(`/loans/${loanId}/installments`);
-    setSelectedLoan(res?.data?.loan || null);
+    setSelectedLoan((prev) => {
+      const next = res?.data?.loan || null;
+      if (!next) return null;
+      return { ...(prev || {}), ...next };
+    });
     setInstallments(res?.data?.installments || []);
     if (forHome) {
       const list = res?.data?.installments || [];
@@ -179,7 +213,8 @@ export default function Simulator({
 
   const loadSavingsSummary = async () => {
     setBusy("savingsSummary", true);
-    const res = await request("/savings/summary");
+    const yearQ = savingsFilter.year ? `?year=${encodeURIComponent(savingsFilter.year)}` : "";
+    const res = await request(`/savings/summary${yearQ}`);
     setSavingsSummary(res?.data || null);
     setBusy("savingsSummary", false);
     return res?.data;
@@ -230,6 +265,9 @@ export default function Simulator({
       });
       loadSavingsSummary();
     }
+    if (activeTab === "apply_member") {
+      if (rooms.length === 0) loadRooms();
+    }
     if (activeTab === "loans") {
       loadLoans();
     }
@@ -239,11 +277,39 @@ export default function Simulator({
     if (activeTab === "sign_member_application") {
       loadLatestMemberSubmission();
     }
+    if (activeTab === "sign_resignation") {
+      loadResignationLatest({ setSignId: true });
+    }
+    if (activeTab === "sign_loan") {
+      loadLatestLoan().then((data) => {
+        if (data?.submission?.id) {
+          setSign((prev) => ({ ...prev, id: String(data.submission.id) }));
+        }
+      });
+    }
     if (activeTab === "savings") {
       loadSavingsSummary();
       loadSavingsHistory();
     }
+    if (activeTab === "profile") {
+      loadMemberMe();
+    }
   }, [activeTab, isAuthed]);
+
+  useEffect(() => {
+    if (!profile) return;
+    setMemberPatch((prev) => ({
+      jenis_kelamin:
+        prev.jenis_kelamin ||
+        profile?.member?.jenis_kelamin ||
+        profile?.member?.gender ||
+        "",
+      nama_pasangan:
+        prev.nama_pasangan || profile?.member?.nama_pasangan || "",
+      alamat: prev.alamat || profile?.member?.alamat || "",
+      phone: prev.phone || profile?.user?.phone || "",
+    }));
+  }, [profile]);
 
   const handleLogin = async () => {
     const result = await request("/auth/login", {
@@ -313,7 +379,14 @@ export default function Simulator({
     if (!isAuthed) return ["auth"];
     const items = ["home", "loans", "installments", "savings", "profile"];
     if (!isMemberActive) items.unshift("apply_member");
-    items.splice(2, 0, "sign_member_application", "create_loan", "sign_loan");
+    items.splice(
+      2,
+      0,
+      "sign_member_application",
+      "create_loan",
+      "sign_loan",
+      "sign_resignation"
+    );
     items.push("resignation");
     return items;
   }, [isAuthed, isMemberActive]);
@@ -587,13 +660,36 @@ export default function Simulator({
                   }
                   placeholder="Jenis kelamin (L/P)"
                 />
-                <input
-                  value={memberApp.ruang}
-                  onChange={(event) =>
-                    setMemberApp((prev) => ({ ...prev, ruang: event.target.value }))
-                  }
-                  placeholder="Ruang"
-                />
+                {rooms.length ? (
+                  <select
+                    value={memberApp.room_id}
+                    onChange={(event) =>
+                      setMemberApp((prev) => ({
+                        ...prev,
+                        room_id: event.target.value,
+                      }))
+                    }
+                  >
+                    <option value="">Pilih Ruang</option>
+                    {rooms.map((room) => (
+                      <option key={room.id} value={room.id}>
+                        {room.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    value={memberApp.room_id}
+                    onChange={(event) =>
+                      setMemberApp((prev) => ({
+                        ...prev,
+                        room_id: event.target.value,
+                      }))
+                    }
+                    placeholder="Room ID"
+                    type="number"
+                  />
+                )}
                 <input
                   value={memberApp.tempat_lahir}
                   onChange={(event) =>
@@ -657,12 +753,22 @@ export default function Simulator({
                 />
                 <button
                   type="button"
-                  onClick={() =>
-                    request("/member-applications", {
+                  onClick={async () => {
+                    const res = await request("/member-applications", {
                       method: "POST",
-                      body: memberApp,
-                    })
-                  }
+                      body: {
+                        ...memberApp,
+                        room_id: memberApp.room_id ? Number(memberApp.room_id) : undefined,
+                      },
+                    });
+                    if (res?.data?.submission_id) {
+                      setSign((prev) => ({
+                        ...prev,
+                        id: String(res.data.submission_id),
+                      }));
+                      setActiveTab("sign_member_application");
+                    }
+                  }}
                 >
                   Kirim Pengajuan
                 </button>
@@ -749,6 +855,106 @@ export default function Simulator({
                   </button>
                 </div>
               </div>
+            </section>
+          ) : null}
+
+          {isAuthed && activeTab === "sign_resignation" ? (
+            <section className="card">
+              <h2>Tanda Tangan Resignation</h2>
+              <div className="row">
+                <button
+                  className="ghost"
+                  type="button"
+                  onClick={() => loadResignationLatest({ setSignId: true })}
+                >
+                  Ambil Submission Resign Terbaru
+                </button>
+                {sign.id ? (
+                  <button
+                    className="ghost"
+                    type="button"
+                    onClick={() => handleDownloadDocument(sign.id)}
+                  >
+                    Download Dokumen
+                  </button>
+                ) : null}
+              </div>
+              <div className="field">
+                <input
+                  value={sign.id}
+                  onChange={(event) =>
+                    setSign((prev) => ({ ...prev, id: event.target.value }))
+                  }
+                  placeholder="Submission ID"
+                />
+                <select
+                  value={sign.role}
+                  onChange={(event) =>
+                    setSign((prev) => ({ ...prev, role: event.target.value }))
+                  }
+                >
+                  <option value="pemohon">pemohon</option>
+                  <option value="suami_istri">suami_istri</option>
+                </select>
+                <textarea
+                  rows={3}
+                  value={sign.signature_base64}
+                  onChange={(event) =>
+                    setSign((prev) => ({
+                      ...prev,
+                      signature_base64: event.target.value,
+                    }))
+                  }
+                  placeholder="signature_base64"
+                />
+                <input
+                  value={sign.signer_name}
+                  onChange={(event) =>
+                    setSign((prev) => ({
+                      ...prev,
+                      signer_name: event.target.value,
+                    }))
+                  }
+                  placeholder="Nama penanda tangan"
+                />
+                <input
+                  value={sign.device}
+                  onChange={(event) =>
+                    setSign((prev) => ({ ...prev, device: event.target.value }))
+                  }
+                  placeholder="Device info"
+                />
+                <div className="row">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(event) =>
+                      handleSignatureFile(event.target.files?.[0])
+                    }
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      request(`/submissions/${sign.id}/sign`, {
+                        method: "POST",
+                        body: {
+                          role: sign.role,
+                          signature_base64: sign.signature_base64,
+                          signer_name: sign.signer_name || undefined,
+                          device_info: { device: sign.device },
+                        },
+                      })
+                    }
+                  >
+                    Sign Submission
+                  </button>
+                </div>
+              </div>
+              {download ? (
+                <a className="download" href={download.url} download={download.name}>
+                  Download {download.name}
+                </a>
+              ) : null}
             </section>
           ) : null}
 
@@ -939,7 +1145,18 @@ export default function Simulator({
                       }}
                     >
                       <h3>Loan #{loan.id}</h3>
-                      <p className="hint">Status: {loan.status}</p>
+                      <p className="hint">
+                        {loan.status_label ? loan.status_label : `Status: ${loan.status}`}
+                      </p>
+                      <p className="meta">
+                        Nominal: {loan.nominal_pinjaman ?? "-"}
+                      </p>
+                      <p className="meta">
+                        Tenor: {loan.jangka_waktu ?? "-"} bulan
+                      </p>
+                      {loan.submission?.can_sign ? (
+                        <p className="error">Perlu tanda tangan</p>
+                      ) : null}
                     </button>
                   ))}
                 </div>
@@ -947,7 +1164,31 @@ export default function Simulator({
               {selectedLoan ? (
                 <section className="card">
                   <h2>Detail Pinjaman #{selectedLoan.id}</h2>
-                  <p className="hint">Status: {selectedLoan.status}</p>
+                  <p className="hint">
+                    {selectedLoan.status_label
+                      ? selectedLoan.status_label
+                      : `Status: ${selectedLoan.status}`}
+                  </p>
+                  <p className="meta">
+                    Nominal: {selectedLoan.nominal_pinjaman ?? "-"} · Tenor:{" "}
+                    {selectedLoan.jangka_waktu ?? "-"} bulan
+                  </p>
+                  {selectedLoan.submission?.can_sign ? (
+                    <div className="row">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSign((prev) => ({
+                            ...prev,
+                            id: String(selectedLoan.submission.id),
+                          }));
+                          setActiveTab("sign_loan");
+                        }}
+                      >
+                        Tanda Tangani
+                      </button>
+                    </div>
+                  ) : null}
                   <div className="grid">
                     {installments.map((inst) => (
                       <div key={inst.installment_no || inst.id} className="card">
@@ -1137,12 +1378,19 @@ export default function Simulator({
                 />
                 <button
                   type="button"
-                  onClick={() =>
-                    request("/member-resignations", {
+                  onClick={async () => {
+                    const res = await request("/member-resignations", {
                       method: "POST",
                       body: resignation,
-                    })
-                  }
+                    });
+                    if (res?.data?.submission_id) {
+                      setSign((prev) => ({
+                        ...prev,
+                        id: String(res.data.submission_id),
+                      }));
+                      setActiveTab("sign_resignation");
+                    }
+                  }}
                 >
                   Ajukan Resign
                 </button>
