@@ -6,6 +6,15 @@ It helps you build and execute **sequential API flows** (example: login -> get p
 
 ![API Flow Runner Screenshot](./screenshot.png)
 
+## Project Docs
+
+- [Contributing Guide](./CONTRIBUTING.md)
+- [Code of Conduct](./CODE_OF_CONDUCT.md)
+- [Security Policy](./SECURITY.md)
+- [Support](./SUPPORT.md)
+- [Changelog](./CHANGELOG.md)
+- [License (MIT)](./LICENSE)
+
 ## Key Features
 
 - Step-by-step API flow execution.
