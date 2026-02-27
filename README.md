@@ -1,44 +1,65 @@
 # API Flow Runner
 
-Single-page API testing automation tool berbasis React + Vite.
+API Flow Runner is a single-page API testing automation app built with React + Vite.
 
-Aplikasi ini dibuat untuk menjalankan skenario API **berurutan per step** (misalnya login -> ambil profile -> update data), dengan runtime context tanpa database.
+It helps you build and execute **sequential API flows** (example: login -> get profile -> update data) with runtime context, per-step assertions, and no database required.
 
-## Fitur Utama
+![API Flow Runner Screenshot](./screenshot.png)
 
-- Step-by-step API flow runner (sequential).
-- Visual builder untuk:
+## Key Features
+
+- Step-by-step API flow execution.
+- Visual builders for:
   - Headers
   - Body
   - Assertions
   - Save Variables
-- Runtime context antar step (`{{variableName}}`).
-- Auto capture variable dari response (contoh token, userId).
-- Auto inject `Authorization: Bearer <token>` untuk step berikutnya.
-- Drag & drop reorder step.
-- Step collapse/expand.
-- Execution history.
-- Dev Proxy mode untuk bantu issue CORS saat development.
-- Semua state disimpan di `localStorage` (tanpa database).
+- Runtime variable interpolation with `{{variableName}}`.
+- Auto session capture from response (for token/user fields).
+- Auto Bearer injection for authenticated requests.
+- Drag-and-drop step reordering.
+- Collapse/expand per step and side panels.
+- Project manager:
+  - Create, rename, delete, switch project
+  - Save per-project config in `localStorage`
+  - Export/import project JSON
+- OpenAPI import:
+  - `.json`, `.yaml`, `.yml`
+  - Auto-generate steps from paths + methods
+- Dev Proxy toggle for easier local CORS handling.
+- Basic automated tests for OpenAPI parser/importer.
 
-## Instalasi & Menjalankan
+## Installation
 
 ```bash
 npm install
+```
+
+## Run
+
+```bash
 npm run dev
 ```
 
-Build production:
+Open `http://localhost:5173`.
+
+## Build
 
 ```bash
 npm run build
 npm run preview
 ```
 
-## Cara Pakai Cepat
+## Test
 
-1. Isi `Base URL` API.
-2. Isi `Base Variables (JSON)` untuk variable awal, contoh:
+```bash
+npm test
+```
+
+## Quick Start
+
+1. Set `Base URL`.
+2. Set `Base Variables (JSON)`, for example:
 
 ```json
 {
@@ -47,52 +68,43 @@ npm run preview
 }
 ```
 
-3. Buat step login (POST `/auth/login`).
-4. Di body step login, pakai variable: `{{email}}`, `{{password}}`.
-5. Jalankan step login sampai `PASS`.
-6. Tambah step berikutnya (misalnya profile).
-7. Step berikutnya otomatis bisa pakai token dari runtime context.
+3. Create/login step (`POST /auth/login`) using `{{email}}` and `{{password}}`.
+4. Run the step until `PASS`.
+5. Add the next step (`Add New Step`).
+6. Reuse runtime values in next requests (for example `{{token}}`).
 
-## Runtime Variable & Referensi
+## Runtime Variables
 
-- Penulisan variable di input: `{{token}}`
-- Save variable pakai source path, contoh:
-  - `body.token`
-  - `body.user.id`
-  - `headers.authorization`
-  - `status`
+Use variables in any input:
 
-Contoh save map:
+```text
+{{token}}
+{{userId}}
+```
 
-- `token` <- `body.token`
-- `userId` <- `body.user.id`
+Save values from response into runtime context using source paths:
 
-## Auto Bearer Auth
-
-Jika toggle **Auto Bearer Auth** aktif:
-
-- App akan mencari token dari runtime vars (`authToken`, `token`, `accessToken`).
-- Jika header `Authorization` belum diisi manual, app akan otomatis menambahkan:
-
-`Authorization: Bearer <token>`
-
-Jika Anda sudah isi `Authorization` sendiri di Headers Builder, nilai manual tidak akan ditimpa.
-
-## Auto Capture Session Data
-
-Setelah response diterima, app akan mencoba menangkap field umum secara otomatis, seperti:
-
+- `status`
 - `body.token`
-- `body.access_token`
-- `body.accessToken`
-- `headers.authorization`
 - `body.user.id`
+- `headers.authorization`
 
-Lalu disimpan ke runtime context (contoh `authToken`, `token`, `accessToken`, `userId`).
+## Auth Automation
+
+When **Auto Bearer Auth** is enabled:
+
+- App checks runtime vars: `authToken`, `token`, `accessToken`
+- If request does not already define `Authorization`, app injects:
+
+```text
+Authorization: Bearer <token>
+```
+
+Manual `Authorization` header always takes priority.
 
 ## Assertions
 
-Operator assertion yang tersedia:
+Supported operators:
 
 - `eq`, `neq`
 - `exists`, `not_exists`
@@ -100,40 +112,47 @@ Operator assertion yang tersedia:
 - `gt`, `gte`, `lt`, `lte`
 - `match` (regex)
 
-Contoh:
+Common examples:
 
-- `status` `eq` `200`
-- `body.user.id` `exists`
-- `body.message` `contains` `success`
+- `status eq 200`
+- `body.user.id exists`
+- `body.message contains success`
+
+## OpenAPI Import
+
+Use `Actions -> Import OpenAPI`.
+
+Importer behavior:
+
+- Reads OpenAPI/Swagger spec (`openapi` or `swagger` document).
+- Uses server URL as default `Base URL`.
+- Converts each path + method into one step.
+- Creates default status assertion from main response code.
+
+## Data Storage
+
+No backend is required for default usage.
+
+Everything is stored in browser `localStorage`, including:
+
+- Projects index and active project
+- Base URL and variables
+- Steps and runtime context
+- Execution history
+- UI toggles
 
 ## Troubleshooting
 
-### Response body berisi HTML Vite (`/@vite/client`)
+### Response body contains Vite HTML (`/@vite/client`)
 
-Artinya request menuju frontend dev server, bukan API.
+Request is hitting frontend dev server, not your API.
 
-Periksa:
-
-- `Base URL` harus host API yang benar.
-- Path endpoint tidak salah.
+- Check `Base URL` host/port.
+- Verify endpoint path.
 
 ### `Failed to fetch`
 
-Biasanya karena CORS, HTTPS, DNS, atau network policy.
+Usually related to CORS, HTTPS, DNS, or network policy.
 
-Coba:
-
-- Aktifkan `Use Dev Proxy` saat `npm run dev`.
-- Pastikan API bisa diakses dari browser mesin yang sama.
-
-## Penyimpanan Data
-
-Aplikasi menyimpan konfigurasi di browser `localStorage`:
-
-- Base URL
-- Base variables
-- Steps
-- Runtime history
-- Toggle settings (proxy, auto auth)
-
-Gunakan tombol **Reset Session** untuk reset status flow/runtime.
+- Enable `Use Dev Proxy` in development.
+- Verify API is reachable from your browser environment.

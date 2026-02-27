@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { openApiToFlow, parseOpenApiDocument } from "./lib/openapi.js";
 
 const STORAGE_KEYS = {
   baseUrl: "api_flow_base_url",
@@ -8,7 +9,13 @@ const STORAGE_KEYS = {
   useDevProxy: "api_flow_use_dev_proxy",
   autoAuth: "api_flow_auto_auth",
   environment: "api_flow_environment",
+  runtimeCollapsed: "api_flow_runtime_collapsed",
+  historyCollapsed: "api_flow_history_collapsed",
+  rightPanelCollapsed: "api_flow_right_panel_collapsed",
+  projects: "api_flow_projects",
+  activeProjectId: "api_flow_active_project_id",
 };
+const PROJECT_DATA_PREFIX = "api_flow_project_data_";
 
 const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const valueTypes = ["string", "number", "boolean", "null", "json"];
@@ -135,6 +142,50 @@ const readJsonStorage = (key, fallback) => {
     return fallback;
   }
 };
+
+const getProjectDataKey = (projectId) => `${PROJECT_DATA_PREFIX}${projectId}`;
+
+const getDefaultBaseVarsText = () =>
+  JSON.stringify({ email: "user@mail.com", password: "secret123" }, null, 2);
+
+const makeDefaultProjectData = () => ({
+  baseUrl: "https://api.example.com",
+  baseVarsText: getDefaultBaseVarsText(),
+  steps: defaultSteps.map(normalizeStep),
+  history: [],
+  runtimeVars: parseJson(getDefaultBaseVarsText(), {}) || {},
+  useDevProxy: true,
+  autoAuth: true,
+  environment: "Production",
+  runtimeCollapsed: true,
+  historyCollapsed: true,
+  rightPanelCollapsed: true,
+});
+
+const normalizeProjectData = (raw) => {
+  const fallback = makeDefaultProjectData();
+  const source = raw && typeof raw === "object" ? raw : {};
+  const baseVarsText = typeof source.baseVarsText === "string" ? source.baseVarsText : fallback.baseVarsText;
+  const parsed = parseJson(baseVarsText, {});
+  const parsedObj = parsed && !Array.isArray(parsed) ? parsed : {};
+  return {
+    baseUrl: typeof source.baseUrl === "string" ? source.baseUrl : fallback.baseUrl,
+    baseVarsText,
+    steps: Array.isArray(source.steps) && source.steps.length > 0 ? source.steps.map(normalizeStep) : fallback.steps,
+    history: Array.isArray(source.history) ? source.history : [],
+    runtimeVars:
+      source.runtimeVars && typeof source.runtimeVars === "object" && !Array.isArray(source.runtimeVars)
+        ? source.runtimeVars
+        : parsedObj,
+    useDevProxy: Boolean(source.useDevProxy ?? fallback.useDevProxy),
+    autoAuth: Boolean(source.autoAuth ?? fallback.autoAuth),
+    environment: typeof source.environment === "string" ? source.environment : fallback.environment,
+    runtimeCollapsed: Boolean(source.runtimeCollapsed ?? fallback.runtimeCollapsed),
+    historyCollapsed: Boolean(source.historyCollapsed ?? fallback.historyCollapsed),
+    rightPanelCollapsed: Boolean(source.rightPanelCollapsed ?? fallback.rightPanelCollapsed),
+  };
+};
+
 
 const parseJson = (value, fallback = null) => {
   if (!value?.trim()) return fallback;
@@ -422,6 +473,7 @@ function Icon({ name }) {
   if (name === "refresh") return <svg {...common}><polyline points="23 4 23 10 17 10" /><polyline points="1 20 1 14 7 14" /><path d="M3.5 9a9 9 0 0 1 14.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0 0 20.5 15" /></svg>;
   if (name === "chevronDown") return <svg {...common}><polyline points="6 9 12 15 18 9" /></svg>;
   if (name === "chevronRight") return <svg {...common}><polyline points="9 6 15 12 9 18" /></svg>;
+  if (name === "chevronLeft") return <svg {...common}><polyline points="15 6 9 12 15 18" /></svg>;
   if (name === "clear") return <svg {...common}><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>;
   if (name === "settings") return <svg {...common}><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.2a1.7 1.7 0 0 0-1.5 1z" /></svg>;
   if (name === "bell") return <svg {...common}><path d="M18 8a6 6 0 1 0-12 0c0 7-3 7-3 7h18s-3 0-3-7" /><path d="M13.7 21a2 2 0 0 1-3.4 0" /></svg>;
@@ -431,35 +483,54 @@ function Icon({ name }) {
 }
 
 export default function App() {
-  const [baseUrl, setBaseUrl] = useState(() =>
-    readStorage(STORAGE_KEYS.baseUrl, "https://api.example.com")
-  );
-  const [baseVarsText, setBaseVarsText] = useState(() =>
-    readStorage(
-      STORAGE_KEYS.baseVars,
-      JSON.stringify({ email: "user@mail.com", password: "secret123" }, null, 2)
-    )
-  );
-  const [steps, setSteps] = useState(() => {
+  const legacyBaseVarsText = readStorage(STORAGE_KEYS.baseVars, getDefaultBaseVarsText());
+  const legacyBaseVars = parseJson(legacyBaseVarsText, {}) || {};
+  const legacySteps = (() => {
     const stored = readJsonStorage(STORAGE_KEYS.steps, defaultSteps);
-    if (!Array.isArray(stored) || stored.length === 0) return defaultSteps;
+    if (!Array.isArray(stored) || stored.length === 0) return defaultSteps.map(normalizeStep);
     return stored.map(normalizeStep);
+  })();
+  const legacyHistory = readJsonStorage(STORAGE_KEYS.history, []);
+  const initialProjectData = normalizeProjectData({
+    baseUrl: readStorage(STORAGE_KEYS.baseUrl, "https://api.example.com"),
+    baseVarsText: legacyBaseVarsText,
+    steps: legacySteps,
+    history: legacyHistory,
+    runtimeVars: legacyBaseVars,
+    useDevProxy: readStorage(STORAGE_KEYS.useDevProxy, "1") === "1",
+    autoAuth: readStorage(STORAGE_KEYS.autoAuth, "1") === "1",
+    environment: readStorage(STORAGE_KEYS.environment, "Production"),
+    runtimeCollapsed: readStorage(STORAGE_KEYS.runtimeCollapsed, "1") === "1",
+    historyCollapsed: readStorage(STORAGE_KEYS.historyCollapsed, "1") === "1",
+    rightPanelCollapsed: readStorage(STORAGE_KEYS.rightPanelCollapsed, "1") === "1",
   });
-  const [runtimeVars, setRuntimeVars] = useState(() => parseJson(baseVarsText, {}) || {});
-  const [history, setHistory] = useState(() => readJsonStorage(STORAGE_KEYS.history, []));
+  const initialProjectId = "default";
+
+  const [projectIndex, setProjectIndex] = useState(() => {
+    const stored = readJsonStorage(STORAGE_KEYS.projects, null);
+    if (Array.isArray(stored) && stored.length > 0) return stored;
+    return [{ id: initialProjectId, name: "Default Project", updatedAt: new Date().toISOString() }];
+  });
+  const [activeProjectId, setActiveProjectId] = useState(
+    () => readStorage(STORAGE_KEYS.activeProjectId, initialProjectId)
+  );
+  const [baseUrl, setBaseUrl] = useState(initialProjectData.baseUrl);
+  const [baseVarsText, setBaseVarsText] = useState(initialProjectData.baseVarsText);
+  const [steps, setSteps] = useState(initialProjectData.steps);
+  const [runtimeVars, setRuntimeVars] = useState(initialProjectData.runtimeVars);
+  const [history, setHistory] = useState(initialProjectData.history);
   const [error, setError] = useState("");
   const [runningStepId, setRunningStepId] = useState("");
   const [draggedStepId, setDraggedStepId] = useState("");
   const [activeStepId, setActiveStepId] = useState("");
-  const [useDevProxy, setUseDevProxy] = useState(
-    () => readStorage(STORAGE_KEYS.useDevProxy, "1") === "1"
-  );
-  const [autoAuth, setAutoAuth] = useState(
-    () => readStorage(STORAGE_KEYS.autoAuth, "1") === "1"
-  );
-  const [environment, setEnvironment] = useState(() =>
-    readStorage(STORAGE_KEYS.environment, "Production")
-  );
+  const [useDevProxy, setUseDevProxy] = useState(initialProjectData.useDevProxy);
+  const [autoAuth, setAutoAuth] = useState(initialProjectData.autoAuth);
+  const [environment, setEnvironment] = useState(initialProjectData.environment);
+  const [runtimeCollapsed, setRuntimeCollapsed] = useState(initialProjectData.runtimeCollapsed);
+  const [historyCollapsed, setHistoryCollapsed] = useState(initialProjectData.historyCollapsed);
+  const [rightPanelCollapsed, setRightPanelCollapsed] = useState(initialProjectData.rightPanelCollapsed);
+  const importFileRef = useRef(null);
+  const openApiFileRef = useRef(null);
 
   const baseVarsParsed = useMemo(() => parseJson(baseVarsText, {}), [baseVarsText]);
   const baseVarObject =
@@ -470,6 +541,119 @@ export default function App() {
   const localVarKeys = Object.keys(runtimeVars || {}).filter(
     (key) => !Object.hasOwn(baseVarObject, key) || !isEqual(baseVarObject[key], runtimeVars[key])
   );
+  const persistProjectIndex = (nextIndex, nextActiveId = activeProjectId) => {
+    setProjectIndex(nextIndex);
+    localStorage.setItem(STORAGE_KEYS.projects, JSON.stringify(nextIndex));
+    localStorage.setItem(STORAGE_KEYS.activeProjectId, nextActiveId);
+  };
+
+  const writeProjectData = (projectId, data, projectName = "Project") => {
+    localStorage.setItem(getProjectDataKey(projectId), JSON.stringify(normalizeProjectData(data)));
+    setProjectIndex((prev) => {
+      const nextIndex = prev.map((project) =>
+        project.id === projectId
+          ? { ...project, name: project.name || projectName, updatedAt: new Date().toISOString() }
+          : project
+      );
+      localStorage.setItem(STORAGE_KEYS.projects, JSON.stringify(nextIndex));
+      return nextIndex;
+    });
+    localStorage.setItem(STORAGE_KEYS.activeProjectId, projectId);
+  };
+
+  const loadProject = (projectId) => {
+    const stored = readJsonStorage(getProjectDataKey(projectId), null);
+    const data = normalizeProjectData(stored);
+    setBaseUrl(data.baseUrl);
+    setBaseVarsText(data.baseVarsText);
+    setSteps(data.steps);
+    setHistory(data.history);
+    setRuntimeVars(data.runtimeVars);
+    setUseDevProxy(data.useDevProxy);
+    setAutoAuth(data.autoAuth);
+    setEnvironment(data.environment);
+    setRuntimeCollapsed(data.runtimeCollapsed);
+    setHistoryCollapsed(data.historyCollapsed);
+    setRightPanelCollapsed(data.rightPanelCollapsed);
+    setError("");
+    setRunningStepId("");
+    setDraggedStepId("");
+    setActiveStepId(data.steps[0]?.id || "");
+  };
+
+  useEffect(() => {
+    if (!projectIndex.some((project) => project.id === activeProjectId)) {
+      const fallbackId = projectIndex[0]?.id || initialProjectId;
+      setActiveProjectId(fallbackId);
+      localStorage.setItem(STORAGE_KEYS.activeProjectId, fallbackId);
+      return;
+    }
+    loadProject(activeProjectId);
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    const hasActiveData = Boolean(readJsonStorage(getProjectDataKey(activeProjectId), null));
+    if (hasActiveData) return;
+    writeProjectData(activeProjectId, {
+      baseUrl,
+      baseVarsText,
+      steps,
+      history,
+      runtimeVars,
+      useDevProxy,
+      autoAuth,
+      environment,
+      runtimeCollapsed,
+      historyCollapsed,
+      rightPanelCollapsed,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!activeProjectId) return;
+    const activeMeta = projectIndex.find((project) => project.id === activeProjectId);
+    writeProjectData(
+      activeProjectId,
+      {
+        baseUrl,
+        baseVarsText,
+        steps,
+        history,
+        runtimeVars,
+        useDevProxy,
+        autoAuth,
+        environment,
+        runtimeCollapsed,
+        historyCollapsed,
+        rightPanelCollapsed,
+      },
+      activeMeta?.name || "Project"
+    );
+    // Keep legacy keys in sync for backward compatibility.
+    localStorage.setItem(STORAGE_KEYS.baseUrl, baseUrl);
+    localStorage.setItem(STORAGE_KEYS.baseVars, baseVarsText);
+    localStorage.setItem(STORAGE_KEYS.steps, JSON.stringify(steps));
+    localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(history));
+    localStorage.setItem(STORAGE_KEYS.useDevProxy, useDevProxy ? "1" : "0");
+    localStorage.setItem(STORAGE_KEYS.autoAuth, autoAuth ? "1" : "0");
+    localStorage.setItem(STORAGE_KEYS.environment, environment);
+    localStorage.setItem(STORAGE_KEYS.runtimeCollapsed, runtimeCollapsed ? "1" : "0");
+    localStorage.setItem(STORAGE_KEYS.historyCollapsed, historyCollapsed ? "1" : "0");
+    localStorage.setItem(STORAGE_KEYS.rightPanelCollapsed, rightPanelCollapsed ? "1" : "0");
+  }, [
+    activeProjectId,
+    baseUrl,
+    baseVarsText,
+    steps,
+    history,
+    runtimeVars,
+    useDevProxy,
+    autoAuth,
+    environment,
+    runtimeCollapsed,
+    historyCollapsed,
+    rightPanelCollapsed,
+  ]);
 
   const persistSteps = (next) => {
     setSteps(next);
@@ -811,6 +995,171 @@ export default function App() {
     localStorage.setItem(STORAGE_KEYS.baseVars, serialized);
   };
 
+  const createProject = () => {
+    const proposed = window.prompt("Project name", `Project ${projectIndex.length + 1}`);
+    if (!proposed) return;
+    const name = proposed.trim();
+    if (!name) return;
+    const id = makeId();
+    const nextIndex = [...projectIndex, { id, name, updatedAt: new Date().toISOString() }];
+    const data = makeDefaultProjectData();
+    localStorage.setItem(getProjectDataKey(id), JSON.stringify(data));
+    persistProjectIndex(nextIndex, id);
+    setActiveProjectId(id);
+  };
+
+  const renameProject = () => {
+    const current = projectIndex.find((project) => project.id === activeProjectId);
+    if (!current) return;
+    const proposed = window.prompt("Rename project", current.name);
+    if (!proposed) return;
+    const name = proposed.trim();
+    if (!name) return;
+    const nextIndex = projectIndex.map((project) =>
+      project.id === activeProjectId ? { ...project, name, updatedAt: new Date().toISOString() } : project
+    );
+    persistProjectIndex(nextIndex, activeProjectId);
+  };
+
+  const deleteProject = () => {
+    if (projectIndex.length <= 1) {
+      setError("At least one project is required.");
+      return;
+    }
+    const current = projectIndex.find((project) => project.id === activeProjectId);
+    if (!current) return;
+    const ok = window.confirm(`Delete project "${current.name}"?`);
+    if (!ok) return;
+    const nextIndex = projectIndex.filter((project) => project.id !== activeProjectId);
+    localStorage.removeItem(getProjectDataKey(activeProjectId));
+    const nextActiveId = nextIndex[0].id;
+    persistProjectIndex(nextIndex, nextActiveId);
+    setActiveProjectId(nextActiveId);
+  };
+
+  const exportProject = () => {
+    const current = projectIndex.find((project) => project.id === activeProjectId);
+    if (!current) return;
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      project: {
+        name: current.name,
+        data: normalizeProjectData({
+          baseUrl,
+          baseVarsText,
+          steps,
+          history,
+          runtimeVars,
+          useDevProxy,
+          autoAuth,
+          environment,
+          runtimeCollapsed,
+          historyCollapsed,
+          rightPanelCollapsed,
+        }),
+      },
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${current.name.replace(/[^a-z0-9_-]+/gi, "_").toLowerCase() || "project"}.api-flow.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const importProject = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const importedData = normalizeProjectData(parsed?.project?.data || parsed?.data || parsed);
+      const importedName =
+        parsed?.project?.name || parsed?.name || file.name.replace(/\.[^.]+$/, "") || "Imported Project";
+      const id = makeId();
+      const nextIndex = [
+        ...projectIndex,
+        { id, name: String(importedName), updatedAt: new Date().toISOString() },
+      ];
+      localStorage.setItem(getProjectDataKey(id), JSON.stringify(importedData));
+      persistProjectIndex(nextIndex, id);
+      setActiveProjectId(id);
+      setError("");
+    } catch {
+      setError("Import failed. Invalid JSON spec file.");
+    } finally {
+      if (importFileRef.current) importFileRef.current.value = "";
+    }
+  };
+
+  const importOpenApi = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseOpenApiDocument(text);
+      const flow = openApiToFlow(parsed);
+
+      const id = makeId();
+      const nameBase = flow.projectName || file.name.replace(/\.[^.]+$/, "") || "OpenAPI Import";
+      const stepsFromSpec = flow.steps.map((seed) => {
+        const headersRows = Object.entries(seed.headers || {}).map(([key, value]) =>
+          makeKvRow({ key, value: String(value) })
+        );
+        const bodyRows = Object.entries(seed.body || {}).map(([key, value]) => {
+          let type = "string";
+          if (typeof value === "number") type = "number";
+          if (typeof value === "boolean") type = "boolean";
+          if (value === null) type = "null";
+          if (typeof value === "object" && value !== null) type = "json";
+          return makeKvRow({ key, value: typeof value === "object" ? JSON.stringify(value) : String(value ?? ""), type });
+        });
+
+        return createStep({
+          name: seed.name,
+          method: seed.method,
+          path: seed.path,
+          headersRows,
+          bodyRows,
+          assertRows: [makeAssertRow({ path: "status", op: "eq", value: String(seed.assertStatus || "200"), valueType: "number" })],
+          saveRows: [],
+        });
+      });
+
+      const importedData = normalizeProjectData({
+        ...makeDefaultProjectData(),
+        baseUrl: flow.baseUrl,
+        steps: stepsFromSpec,
+        history: [],
+        runtimeVars: parseJson(baseVarsText, {}) || {},
+      });
+
+      const nextIndex = [
+        ...projectIndex,
+        { id, name: String(nameBase), updatedAt: new Date().toISOString() },
+      ];
+      localStorage.setItem(getProjectDataKey(id), JSON.stringify(importedData));
+      persistProjectIndex(nextIndex, id);
+      setActiveProjectId(id);
+      setError("");
+    } catch (errorImport) {
+      setError(errorImport?.message || "Failed to import OpenAPI spec.");
+    } finally {
+      if (openApiFileRef.current) openApiFileRef.current.value = "";
+    }
+  };
+
+  const runProjectAction = (action) => {
+    if (!action) return;
+    if (action === "rename") renameProject();
+    if (action === "delete") deleteProject();
+    if (action === "export") exportProject();
+    if (action === "import") importFileRef.current?.click();
+    if (action === "import_openapi") openApiFileRef.current?.click();
+  };
+
   return (
     <div className="app-shell">
       <header className="topbar panel">
@@ -819,13 +1168,54 @@ export default function App() {
           <h1>API Flow Runner</h1>
         </div>
         <div className="top-actions">
-          <button type="button" className="icon-btn"><Icon name="settings" /></button>
-          <button type="button" className="icon-btn"><Icon name="bell" /></button>
-          <span className="avatar-dot" aria-hidden="true" />
+          <select
+            value={activeProjectId}
+            onChange={(event) => {
+              setActiveProjectId(event.target.value);
+              localStorage.setItem(STORAGE_KEYS.activeProjectId, event.target.value);
+            }}
+            aria-label="Select project"
+            className="project-select"
+          >
+            {projectIndex.map((project) => (
+              <option key={project.id} value={project.id}>{project.name}</option>
+            ))}
+          </select>
+          <button type="button" className="chip-btn" onClick={createProject}>New</button>
+          <select
+            defaultValue=""
+            aria-label="Project actions"
+            className="project-actions"
+            onChange={(event) => {
+              runProjectAction(event.target.value);
+              event.target.value = "";
+            }}
+          >
+            <option value="" disabled>Actions</option>
+            <option value="rename">Rename Project</option>
+            <option value="export">Export JSON</option>
+            <option value="import">Import JSON</option>
+            <option value="import_openapi">Import OpenAPI</option>
+            <option value="delete">Delete Project</option>
+          </select>
         </div>
+        <input
+          ref={importFileRef}
+          type="file"
+          accept="application/json,.json"
+          style={{ display: "none" }}
+          onChange={importProject}
+        />
+        <input
+          ref={openApiFileRef}
+          type="file"
+          accept="application/json,.json,.yaml,.yml"
+          style={{ display: "none" }}
+          onChange={importOpenApi}
+        />
       </header>
 
-      <div className="layout">
+      <div className={`layout ${rightPanelCollapsed ? "right-collapsed" : ""}`}>
         <main className="main-pane">
           <section className="panel command-panel">
             <div className="command-grid">
@@ -1162,55 +1552,119 @@ export default function App() {
           </section>
         </main>
 
-        <aside className="panel right-sidebar">
-          <section>
+        <aside className={`panel right-sidebar ${rightPanelCollapsed ? "collapsed" : ""}`}>
+          <div className="panel-header right-sidebar-head">
+            {!rightPanelCollapsed ? <h2>Context & History</h2> : null}
+            <button
+              type="button"
+              className="icon-btn runtime-toggle"
+              onClick={() => {
+                const next = !rightPanelCollapsed;
+                setRightPanelCollapsed(next);
+                localStorage.setItem(STORAGE_KEYS.rightPanelCollapsed, next ? "1" : "0");
+              }}
+              aria-label={rightPanelCollapsed ? "Expand context and history panel" : "Collapse context and history panel"}
+              title={rightPanelCollapsed ? "Expand context and history panel" : "Collapse context and history panel"}
+            >
+              <Icon name={rightPanelCollapsed ? "chevronLeft" : "chevronRight"} />
+            </button>
+          </div>
+
+          {!rightPanelCollapsed ? (
+            <>
+          <section className={`runtime-block ${runtimeCollapsed ? "collapsed" : ""}`}>
             <div className="panel-header">
               <h2>Runtime Context</h2>
-              <span className="pill neutral">{Object.keys(runtimeVars || {}).length} vars</span>
-            </div>
-            <div className="runtime-group">
-              <h3>Global Variables</h3>
-              <div className="chip-row">
-                {globalVarKeys.length === 0 ? <span className="hint">No global variables.</span> : null}
-                {globalVarKeys.map((key) => (
-                  <span key={key} className="chip">{key}</span>
-                ))}
+              <div className="runtime-head-actions">
+                <span className="pill neutral">{Object.keys(runtimeVars || {}).length} vars</span>
+                <button
+                  type="button"
+                  className="icon-btn runtime-toggle"
+                  onClick={() => {
+                    const next = !runtimeCollapsed;
+                    setRuntimeCollapsed(next);
+                    localStorage.setItem(STORAGE_KEYS.runtimeCollapsed, next ? "1" : "0");
+                  }}
+                  aria-label={runtimeCollapsed ? "Expand runtime context" : "Collapse runtime context"}
+                  title={runtimeCollapsed ? "Expand runtime context" : "Collapse runtime context"}
+                >
+                  <Icon name={runtimeCollapsed ? "chevronRight" : "chevronDown"} />
+                </button>
               </div>
             </div>
-            <div className="runtime-group">
-              <h3>Flow Variables</h3>
-              <div className="chip-row">
-                {localVarKeys.length === 0 ? <span className="hint">No flow variables yet.</span> : null}
-                {localVarKeys.map((key) => (
-                  <span key={key} className="chip">{key}</span>
-                ))}
+
+            {!runtimeCollapsed ? (
+              <>
+                <div className="runtime-group">
+                  <h3>Global Variables</h3>
+                  <div className="chip-row">
+                    {globalVarKeys.length === 0 ? <span className="hint">No global variables.</span> : null}
+                    {globalVarKeys.map((key) => (
+                      <span key={key} className="chip">{key}</span>
+                    ))}
+                  </div>
+                </div>
+                <div className="runtime-group">
+                  <h3>Flow Variables</h3>
+                  <div className="chip-row">
+                    {localVarKeys.length === 0 ? <span className="hint">No flow variables yet.</span> : null}
+                    {localVarKeys.map((key) => (
+                      <span key={key} className="chip">{key}</span>
+                    ))}
+                  </div>
+                </div>
+                <pre>{pretty(runtimeVars)}</pre>
+              </>
+            ) : (
+              <div className="runtime-collapsed-hint">
+                <p className="hint">Runtime context is collapsed.</p>
               </div>
-            </div>
-            <pre>{pretty(runtimeVars)}</pre>
+            )}
           </section>
 
-          <section className="history-block">
+          <section className={`history-block ${historyCollapsed ? "collapsed" : ""}`}>
             <div className="panel-header">
               <h2>Execution History</h2>
+              <button
+                type="button"
+                className="icon-btn runtime-toggle"
+                onClick={() => {
+                  const next = !historyCollapsed;
+                  setHistoryCollapsed(next);
+                  localStorage.setItem(STORAGE_KEYS.historyCollapsed, next ? "1" : "0");
+                }}
+                aria-label={historyCollapsed ? "Expand history" : "Collapse history"}
+                title={historyCollapsed ? "Expand history" : "Collapse history"}
+              >
+                <Icon name={historyCollapsed ? "chevronRight" : "chevronDown"} />
+              </button>
             </div>
-            <div className="list">
-              {history.length === 0 ? <p className="hint">No execution history yet.</p> : null}
-              {history.map((item) => (
-                <div className="list-item" key={item.id}>
-                  <div className="panel-header">
-                    <strong>{item.stepName}</strong>
-                    <span className={`pill ${item.status === "PASS" ? "ok" : "bad"}`}>{item.status}</span>
+            {!historyCollapsed ? (
+              <div className="list">
+                {history.length === 0 ? <p className="hint">No execution history yet.</p> : null}
+                {history.map((item) => (
+                  <div className="list-item" key={item.id}>
+                    <div className="panel-header">
+                      <strong>{item.stepName}</strong>
+                      <span className={`pill ${item.status === "PASS" ? "ok" : "bad"}`}>{item.status}</span>
+                    </div>
+                    <p className="meta">{item.code} · {item.durationMs} ms</p>
+                    <p className="meta">{new Date(item.ranAt).toLocaleString()}</p>
                   </div>
-                  <p className="meta">{item.code} · {item.durationMs} ms</p>
-                  <p className="meta">{new Date(item.ranAt).toLocaleString()}</p>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            ) : (
+              <div className="runtime-collapsed-hint">
+                <p className="hint">Execution history is collapsed.</p>
+              </div>
+            )}
           </section>
 
           <button className="btn-neutral clear-history" type="button" onClick={clearHistory}>
             <span className="btn-icon"><Icon name="clear" /></span>Clear History
           </button>
+            </>
+          ) : null}
         </aside>
       </div>
     </div>

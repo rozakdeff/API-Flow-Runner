@@ -127,11 +127,25 @@ h3 {
   gap: 8px;
 }
 
+.top-actions .project-select {
+  min-width: 210px;
+}
+
+.top-actions .project-actions {
+  min-width: 150px;
+}
+
 .layout {
+  --right-panel-width: 340px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr) var(--right-panel-width);
   gap: 12px;
   align-items: start;
+  transition: grid-template-columns 0.22s ease;
+}
+
+.layout.right-collapsed {
+  --right-panel-width: 68px;
 }
 
 .main-pane {
@@ -519,9 +533,48 @@ button.chip-btn {
 
 .right-sidebar {
   min-height: calc(100vh - 108px);
-  display: grid;
-  grid-template-rows: auto 1fr auto;
+  display: flex;
+  flex-direction: column;
   gap: 14px;
+  width: 100%;
+  overflow: hidden;
+  transition: padding 0.2s ease, gap 0.2s ease;
+}
+
+.right-sidebar.collapsed {
+  min-height: auto;
+  align-items: center;
+  padding: 10px 6px;
+  gap: 8px;
+}
+
+.right-sidebar.collapsed .right-sidebar-head {
+  width: 100%;
+  justify-content: center;
+  min-height: auto;
+}
+
+.right-sidebar-head {
+  padding-bottom: 2px;
+}
+
+.runtime-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.runtime-toggle {
+  width: 28px;
+  height: 28px;
+}
+
+.runtime-block.collapsed {
+  padding-bottom: 10px;
+}
+
+.runtime-collapsed-hint {
+  margin-top: 8px;
 }
 
 .runtime-group {
@@ -552,7 +605,12 @@ button.chip-btn {
 
 .history-block {
   border-top: 1px solid rgba(48, 61, 77, 0.7);
+  margin-top: 2px;
   padding-top: 12px;
+}
+
+.history-block.collapsed {
+  padding-bottom: 2px;
 }
 
 .list {
@@ -627,7 +685,7 @@ pre {
   width: 100%;
 }
 
-@media (max-width: 1380px) {
+@media (max-width: 1200px) {
   .layout {
     grid-template-columns: 1fr;
   }
