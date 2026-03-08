@@ -9,13 +9,26 @@ const STORAGE_KEYS = {
   useDevProxy: "api_flow_use_dev_proxy",
   autoAuth: "api_flow_auto_auth",
   environment: "api_flow_environment",
+  themeMode: "api_flow_theme_mode",
   runtimeCollapsed: "api_flow_runtime_collapsed",
   historyCollapsed: "api_flow_history_collapsed",
   rightPanelCollapsed: "api_flow_right_panel_collapsed",
+  editorSectionsCollapsed: "api_flow_editor_sections_collapsed",
   projects: "api_flow_projects",
   activeProjectId: "api_flow_active_project_id",
 };
 const PROJECT_DATA_PREFIX = "api_flow_project_data_";
+const DEFAULT_EDITOR_SECTIONS = {
+  headersBuilder: true,
+  assertionBuilder: true,
+  bodyBuilder: false,
+  saveBuilder: true,
+  responsePicker: true,
+  responseAssertions: true,
+  responseSaved: true,
+  responseHeaders: true,
+  responseBody: true,
+};
 
 const methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 const valueTypes = ["string", "number", "boolean", "null", "json"];
@@ -98,6 +111,7 @@ const createStep = (seed = {}) => ({
   bodyRows: seed.bodyRows || [],
   assertRows: seed.assertRows || [makeAssertRow({ path: "status", op: "eq", value: "200", valueType: "number" })],
   saveRows: seed.saveRows || [],
+  enabled: seed.enabled ?? true,
   collapsed: seed.collapsed ?? false,
   status: seed.status || "idle",
   lastResult: seed.lastResult || null,
@@ -128,15 +142,130 @@ const templates = {
       makeAssertRow({ path: "body.user.id", op: "exists", valueType: "null", value: "" }),
     ],
   }),
+  register: createStep({
+    name: "Register",
+    method: "POST",
+    path: "/auth/register",
+    headersRows: [makeKvRow({ key: "Content-Type", value: "application/json" })],
+    bodyRows: [
+      makeKvRow({ key: "name", value: "{{name}}", type: "string" }),
+      makeKvRow({ key: "email", value: "{{email}}", type: "string" }),
+      makeKvRow({ key: "password", value: "{{password}}", type: "string" }),
+    ],
+    assertRows: [makeAssertRow({ path: "status", op: "eq", value: "201", valueType: "number" })],
+  }),
+  refreshToken: createStep({
+    name: "Refresh Token",
+    method: "POST",
+    path: "/auth/refresh",
+    headersRows: [makeKvRow({ key: "Content-Type", value: "application/json" })],
+    bodyRows: [makeKvRow({ key: "refreshToken", value: "{{refreshToken}}", type: "string" })],
+    assertRows: [makeAssertRow({ path: "status", op: "eq", value: "200", valueType: "number" })],
+    saveRows: [makeSaveRow({ varName: "token", sourcePath: "body.token" })],
+  }),
+  logout: createStep({
+    name: "Logout",
+    method: "POST",
+    path: "/auth/logout",
+    assertRows: [makeAssertRow({ path: "status", op: "eq", value: "200", valueType: "number" })],
+  }),
+  healthCheck: createStep({
+    name: "Health Check",
+    method: "GET",
+    path: "/health",
+    assertRows: [makeAssertRow({ path: "status", op: "eq", value: "200", valueType: "number" })],
+  }),
+  listItems: createStep({
+    name: "List Items",
+    method: "GET",
+    path: "/items",
+    assertRows: [makeAssertRow({ path: "status", op: "eq", value: "200", valueType: "number" })],
+  }),
+  getItemById: createStep({
+    name: "Get Item By ID",
+    method: "GET",
+    path: "/items/{{itemId}}",
+    assertRows: [makeAssertRow({ path: "status", op: "eq", value: "200", valueType: "number" })],
+    saveRows: [makeSaveRow({ varName: "itemId", sourcePath: "body.id" })],
+  }),
+  createItem: createStep({
+    name: "Create Item",
+    method: "POST",
+    path: "/items",
+    headersRows: [makeKvRow({ key: "Content-Type", value: "application/json" })],
+    bodyRows: [
+      makeKvRow({ key: "name", value: "{{itemName}}", type: "string" }),
+      makeKvRow({ key: "description", value: "{{itemDescription}}", type: "string" }),
+    ],
+    assertRows: [makeAssertRow({ path: "status", op: "eq", value: "201", valueType: "number" })],
+    saveRows: [makeSaveRow({ varName: "itemId", sourcePath: "body.id" })],
+  }),
+  updateItem: createStep({
+    name: "Update Item",
+    method: "PUT",
+    path: "/items/{{itemId}}",
+    headersRows: [makeKvRow({ key: "Content-Type", value: "application/json" })],
+    bodyRows: [
+      makeKvRow({ key: "name", value: "{{itemName}}", type: "string" }),
+      makeKvRow({ key: "description", value: "{{itemDescription}}", type: "string" }),
+    ],
+    assertRows: [makeAssertRow({ path: "status", op: "eq", value: "200", valueType: "number" })],
+  }),
+  deleteItem: createStep({
+    name: "Delete Item",
+    method: "DELETE",
+    path: "/items/{{itemId}}",
+    assertRows: [makeAssertRow({ path: "status", op: "eq", value: "200", valueType: "number" })],
+  }),
 };
+
+const TEMPLATE_OPTIONS = [
+  { key: "login", label: "Auth: Login" },
+  { key: "register", label: "Auth: Register" },
+  { key: "refreshToken", label: "Auth: Refresh Token" },
+  { key: "profile", label: "Auth: Get Profile" },
+  { key: "logout", label: "Auth: Logout" },
+  { key: "healthCheck", label: "System: Health Check" },
+  { key: "listItems", label: "CRUD: List Items" },
+  { key: "getItemById", label: "CRUD: Get Item By ID" },
+  { key: "createItem", label: "CRUD: Create Item" },
+  { key: "updateItem", label: "CRUD: Update Item" },
+  { key: "deleteItem", label: "CRUD: Delete Item" },
+];
 
 const defaultSteps = [templates.login];
 
-const readStorage = (key, fallback) => localStorage.getItem(key) ?? fallback;
+const safeGetItem = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+const safeSetItem = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const safeRemoveItem = (key) => {
+  try {
+    localStorage.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const readStorage = (key, fallback) => safeGetItem(key) ?? fallback;
 
 const readJsonStorage = (key, fallback) => {
   try {
-    const value = localStorage.getItem(key);
+    const value = safeGetItem(key);
     return value ? JSON.parse(value) : fallback;
   } catch {
     return fallback;
@@ -160,6 +289,7 @@ const makeDefaultProjectData = () => ({
   runtimeCollapsed: true,
   historyCollapsed: true,
   rightPanelCollapsed: true,
+  editorSectionsCollapsed: { ...DEFAULT_EDITOR_SECTIONS },
 });
 
 const normalizeProjectData = (raw) => {
@@ -168,6 +298,18 @@ const normalizeProjectData = (raw) => {
   const baseVarsText = typeof source.baseVarsText === "string" ? source.baseVarsText : fallback.baseVarsText;
   const parsed = parseJson(baseVarsText, {});
   const parsedObj = parsed && !Array.isArray(parsed) ? parsed : {};
+  const rawEditorSections =
+    source.editorSectionsCollapsed &&
+    typeof source.editorSectionsCollapsed === "object" &&
+    !Array.isArray(source.editorSectionsCollapsed)
+      ? source.editorSectionsCollapsed
+      : {};
+  const editorSectionsCollapsed = { ...DEFAULT_EDITOR_SECTIONS };
+  Object.keys(DEFAULT_EDITOR_SECTIONS).forEach((key) => {
+    if (Object.hasOwn(rawEditorSections, key)) {
+      editorSectionsCollapsed[key] = Boolean(rawEditorSections[key]);
+    }
+  });
   return {
     baseUrl: typeof source.baseUrl === "string" ? source.baseUrl : fallback.baseUrl,
     baseVarsText,
@@ -183,6 +325,7 @@ const normalizeProjectData = (raw) => {
     runtimeCollapsed: Boolean(source.runtimeCollapsed ?? fallback.runtimeCollapsed),
     historyCollapsed: Boolean(source.historyCollapsed ?? fallback.historyCollapsed),
     rightPanelCollapsed: Boolean(source.rightPanelCollapsed ?? fallback.rightPanelCollapsed),
+    editorSectionsCollapsed,
   };
 };
 
@@ -201,6 +344,18 @@ const replaceVarsInString = (input, vars) =>
     if (Object.hasOwn(vars, key)) return String(vars[key]);
     return `{{${key}}}`;
   });
+
+const normalizeBaseUrl = (value) => {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  const host = raw.split("/")[0].toLowerCase();
+  const isLocalhost = host === "localhost" || host.startsWith("localhost:");
+  const isLoopback = host === "127.0.0.1" || host.startsWith("127.0.0.1:");
+  const isHerdLike = host.endsWith(".test");
+  const protocol = isHerdLike ? "https" : isLocalhost || isLoopback ? "http" : "https";
+  return `${protocol}://${raw}`;
+};
 
 const deepReplaceVars = (value, vars) => {
   if (value === null || value === undefined) return value;
@@ -437,6 +592,7 @@ const normalizeStep = (step) => {
       bodyRows: step.bodyRows,
       assertRows: step.assertRows,
       saveRows: step.saveRows,
+      enabled: step.enabled ?? true,
       id: step.id || makeId(),
       collapsed: Boolean(step.collapsed),
       status: step.status || "idle",
@@ -458,6 +614,7 @@ const normalizeStep = (step) => {
     bodyRows: objectToRows(legacyBody),
     assertRows: assertsToRows(legacyAssert),
     saveRows: saveMapToRows(legacySave),
+    enabled: step.enabled ?? true,
     collapsed: step.collapsed,
     status: step.status,
     lastResult: step.lastResult,
@@ -483,6 +640,12 @@ function Icon({ name }) {
 }
 
 export default function App() {
+  const preferredTheme =
+    typeof window !== "undefined" &&
+    window.matchMedia &&
+    window.matchMedia("(prefers-color-scheme: light)").matches
+      ? "light"
+      : "dark";
   const legacyBaseVarsText = readStorage(STORAGE_KEYS.baseVars, getDefaultBaseVarsText());
   const legacyBaseVars = parseJson(legacyBaseVarsText, {}) || {};
   const legacySteps = (() => {
@@ -503,6 +666,10 @@ export default function App() {
     runtimeCollapsed: readStorage(STORAGE_KEYS.runtimeCollapsed, "1") === "1",
     historyCollapsed: readStorage(STORAGE_KEYS.historyCollapsed, "1") === "1",
     rightPanelCollapsed: readStorage(STORAGE_KEYS.rightPanelCollapsed, "1") === "1",
+    editorSectionsCollapsed: readJsonStorage(
+      STORAGE_KEYS.editorSectionsCollapsed,
+      DEFAULT_EDITOR_SECTIONS
+    ),
   });
   const initialProjectId = "default";
 
@@ -515,13 +682,18 @@ export default function App() {
     () => readStorage(STORAGE_KEYS.activeProjectId, initialProjectId)
   );
   const [baseUrl, setBaseUrl] = useState(initialProjectData.baseUrl);
+  const [themeMode, setThemeMode] = useState(
+    () => readStorage(STORAGE_KEYS.themeMode, preferredTheme) || "dark"
+  );
   const [baseVarsText, setBaseVarsText] = useState(initialProjectData.baseVarsText);
   const [steps, setSteps] = useState(initialProjectData.steps);
   const [runtimeVars, setRuntimeVars] = useState(initialProjectData.runtimeVars);
   const [history, setHistory] = useState(initialProjectData.history);
   const [error, setError] = useState("");
   const [runningStepId, setRunningStepId] = useState("");
-  const [draggedStepId, setDraggedStepId] = useState("");
+  const [draggedStepIds, setDraggedStepIds] = useState([]);
+  const [selectedStepIds, setSelectedStepIds] = useState([]);
+  const [selectionAnchorId, setSelectionAnchorId] = useState("");
   const [activeStepId, setActiveStepId] = useState("");
   const [useDevProxy, setUseDevProxy] = useState(initialProjectData.useDevProxy);
   const [autoAuth, setAutoAuth] = useState(initialProjectData.autoAuth);
@@ -529,8 +701,28 @@ export default function App() {
   const [runtimeCollapsed, setRuntimeCollapsed] = useState(initialProjectData.runtimeCollapsed);
   const [historyCollapsed, setHistoryCollapsed] = useState(initialProjectData.historyCollapsed);
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(initialProjectData.rightPanelCollapsed);
+  const [editorSectionsCollapsed, setEditorSectionsCollapsed] = useState(
+    initialProjectData.editorSectionsCollapsed
+  );
+  const [selectedTemplateKey, setSelectedTemplateKey] = useState("login");
+  const dragPointerYRef = useRef(0);
   const importFileRef = useRef(null);
   const openApiFileRef = useRef(null);
+
+  const copyToClipboard = async (value, label = "content") => {
+    try {
+      if (!navigator?.clipboard?.writeText) throw new Error("Clipboard API unavailable");
+      await navigator.clipboard.writeText(pretty(value));
+      setError(`Copied ${label} to clipboard.`);
+    } catch {
+      setError(`Failed to copy ${label}. Clipboard access was blocked.`);
+    }
+  };
+
+  const isSectionCollapsed = (key) => Boolean(editorSectionsCollapsed[key]);
+  const toggleEditorSection = (key) => {
+    setEditorSectionsCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const baseVarsParsed = useMemo(() => parseJson(baseVarsText, {}), [baseVarsText]);
   const baseVarObject =
@@ -543,30 +735,38 @@ export default function App() {
   );
   const persistProjectIndex = (nextIndex, nextActiveId = activeProjectId) => {
     setProjectIndex(nextIndex);
-    localStorage.setItem(STORAGE_KEYS.projects, JSON.stringify(nextIndex));
-    localStorage.setItem(STORAGE_KEYS.activeProjectId, nextActiveId);
+    safeSetItem(STORAGE_KEYS.projects, JSON.stringify(nextIndex));
+    safeSetItem(STORAGE_KEYS.activeProjectId, nextActiveId);
   };
 
   const writeProjectData = (projectId, data, projectName = "Project") => {
-    localStorage.setItem(getProjectDataKey(projectId), JSON.stringify(normalizeProjectData(data)));
+    safeSetItem(getProjectDataKey(projectId), JSON.stringify(normalizeProjectData(data)));
     setProjectIndex((prev) => {
       const nextIndex = prev.map((project) =>
         project.id === projectId
           ? { ...project, name: project.name || projectName, updatedAt: new Date().toISOString() }
           : project
       );
-      localStorage.setItem(STORAGE_KEYS.projects, JSON.stringify(nextIndex));
+      safeSetItem(STORAGE_KEYS.projects, JSON.stringify(nextIndex));
       return nextIndex;
     });
-    localStorage.setItem(STORAGE_KEYS.activeProjectId, projectId);
+    safeSetItem(STORAGE_KEYS.activeProjectId, projectId);
   };
 
   const loadProject = (projectId) => {
     const stored = readJsonStorage(getProjectDataKey(projectId), null);
     const data = normalizeProjectData(stored);
+    const safeSteps =
+      Array.isArray(data.steps) && data.steps.length > 0
+        ? data.steps.map(normalizeStep)
+        : makeDefaultProjectData().steps;
+    const safeSections = {
+      ...DEFAULT_EDITOR_SECTIONS,
+      ...(data.editorSectionsCollapsed || {}),
+    };
     setBaseUrl(data.baseUrl);
     setBaseVarsText(data.baseVarsText);
-    setSteps(data.steps);
+    setSteps(safeSteps);
     setHistory(data.history);
     setRuntimeVars(data.runtimeVars);
     setUseDevProxy(data.useDevProxy);
@@ -575,17 +775,20 @@ export default function App() {
     setRuntimeCollapsed(data.runtimeCollapsed);
     setHistoryCollapsed(data.historyCollapsed);
     setRightPanelCollapsed(data.rightPanelCollapsed);
+    setEditorSectionsCollapsed(safeSections);
     setError("");
     setRunningStepId("");
-    setDraggedStepId("");
-    setActiveStepId(data.steps[0]?.id || "");
+    setDraggedStepIds([]);
+    setSelectedStepIds([]);
+    setSelectionAnchorId("");
+    setActiveStepId(safeSteps[0]?.id || "");
   };
 
   useEffect(() => {
     if (!projectIndex.some((project) => project.id === activeProjectId)) {
       const fallbackId = projectIndex[0]?.id || initialProjectId;
       setActiveProjectId(fallbackId);
-      localStorage.setItem(STORAGE_KEYS.activeProjectId, fallbackId);
+      safeSetItem(STORAGE_KEYS.activeProjectId, fallbackId);
       return;
     }
     loadProject(activeProjectId);
@@ -606,8 +809,16 @@ export default function App() {
       runtimeCollapsed,
       historyCollapsed,
       rightPanelCollapsed,
+      editorSectionsCollapsed,
     });
   }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const nextTheme = themeMode === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", nextTheme);
+    safeSetItem(STORAGE_KEYS.themeMode, nextTheme);
+  }, [themeMode]);
 
   useEffect(() => {
     if (!activeProjectId) return;
@@ -626,20 +837,25 @@ export default function App() {
         runtimeCollapsed,
         historyCollapsed,
         rightPanelCollapsed,
+        editorSectionsCollapsed,
       },
       activeMeta?.name || "Project"
     );
     // Keep legacy keys in sync for backward compatibility.
-    localStorage.setItem(STORAGE_KEYS.baseUrl, baseUrl);
-    localStorage.setItem(STORAGE_KEYS.baseVars, baseVarsText);
-    localStorage.setItem(STORAGE_KEYS.steps, JSON.stringify(steps));
-    localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(history));
-    localStorage.setItem(STORAGE_KEYS.useDevProxy, useDevProxy ? "1" : "0");
-    localStorage.setItem(STORAGE_KEYS.autoAuth, autoAuth ? "1" : "0");
-    localStorage.setItem(STORAGE_KEYS.environment, environment);
-    localStorage.setItem(STORAGE_KEYS.runtimeCollapsed, runtimeCollapsed ? "1" : "0");
-    localStorage.setItem(STORAGE_KEYS.historyCollapsed, historyCollapsed ? "1" : "0");
-    localStorage.setItem(STORAGE_KEYS.rightPanelCollapsed, rightPanelCollapsed ? "1" : "0");
+    safeSetItem(STORAGE_KEYS.baseUrl, baseUrl);
+    safeSetItem(STORAGE_KEYS.baseVars, baseVarsText);
+    safeSetItem(STORAGE_KEYS.steps, JSON.stringify(steps));
+    safeSetItem(STORAGE_KEYS.history, JSON.stringify(history));
+    safeSetItem(STORAGE_KEYS.useDevProxy, useDevProxy ? "1" : "0");
+    safeSetItem(STORAGE_KEYS.autoAuth, autoAuth ? "1" : "0");
+    safeSetItem(STORAGE_KEYS.environment, environment);
+    safeSetItem(STORAGE_KEYS.runtimeCollapsed, runtimeCollapsed ? "1" : "0");
+    safeSetItem(STORAGE_KEYS.historyCollapsed, historyCollapsed ? "1" : "0");
+    safeSetItem(STORAGE_KEYS.rightPanelCollapsed, rightPanelCollapsed ? "1" : "0");
+    safeSetItem(
+      STORAGE_KEYS.editorSectionsCollapsed,
+      JSON.stringify(editorSectionsCollapsed)
+    );
   }, [
     activeProjectId,
     baseUrl,
@@ -653,11 +869,12 @@ export default function App() {
     runtimeCollapsed,
     historyCollapsed,
     rightPanelCollapsed,
+    editorSectionsCollapsed,
   ]);
 
   const persistSteps = (next) => {
     setSteps(next);
-    localStorage.setItem(STORAGE_KEYS.steps, JSON.stringify(next));
+    safeSetItem(STORAGE_KEYS.steps, JSON.stringify(next));
   };
 
   const resetFlowState = (inputSteps = steps) =>
@@ -727,7 +944,10 @@ export default function App() {
 
   const addStepAfter = (index, template = null) => {
     const next = [...steps];
-    const seed = template ? templates[template] : createStep({ name: `Step ${steps.length + 1}` });
+    const seed =
+      template && templates[template]
+        ? templates[template]
+        : createStep({ name: `Step ${steps.length + 1}` });
     next.splice(index + 1, 0, normalizeStep(seed));
     persistSteps(next);
   };
@@ -766,7 +986,7 @@ export default function App() {
 
   const clearHistory = () => {
     setHistory([]);
-    localStorage.setItem(STORAGE_KEYS.history, JSON.stringify([]));
+    safeSetItem(STORAGE_KEYS.history, JSON.stringify([]));
   };
 
   const resetSession = () => {
@@ -780,25 +1000,38 @@ export default function App() {
   };
 
   const reorderSteps = (fromId, toId) => {
-    if (!fromId || !toId || fromId === toId) return;
-    const fromIndex = steps.findIndex((step) => step.id === fromId);
-    const toIndex = steps.findIndex((step) => step.id === toId);
-    if (fromIndex === -1 || toIndex === -1) return;
+    const movingIds = Array.isArray(fromId) ? fromId : [fromId];
+    const cleanMovingIds = movingIds.filter(Boolean);
+    if (cleanMovingIds.length === 0 || !toId) return;
+    if (cleanMovingIds.includes(toId)) return;
 
-    const next = [...steps];
-    const [moved] = next.splice(fromIndex, 1);
-    next.splice(toIndex, 0, moved);
+    const movingSet = new Set(cleanMovingIds);
+    const movingSteps = steps.filter((step) => movingSet.has(step.id));
+    const remaining = steps.filter((step) => !movingSet.has(step.id));
+    const toIndex = remaining.findIndex((step) => step.id === toId);
+    if (toIndex === -1 || movingSteps.length === 0) return;
 
-    persistSteps(resetFlowState(next));
-    setRuntimeVars(baseVarsParsed && !Array.isArray(baseVarsParsed) ? baseVarsParsed : {});
+    const next = [...remaining];
+    next.splice(toIndex, 0, ...movingSteps);
+
+    persistSteps(next);
+    setSelectedStepIds(movingSteps.map((step) => step.id));
+    setSelectionAnchorId(movingSteps[0]?.id || "");
     setError("");
   };
 
   const runStep = async (index) => {
     const step = steps[index];
+    if (!step.enabled) {
+      setError("Step is inactive. Enable it before running.");
+      return;
+    }
 
-    if (index > 0 && steps[index - 1].status !== "pass") {
-      setError("Run the previous step first until it passes.");
+    const previousActive = [...steps.slice(0, index)]
+      .reverse()
+      .find((item) => item.enabled && item.status !== "pass");
+    if (previousActive) {
+      setError("Run all previous active steps until they pass.");
       return;
     }
 
@@ -815,9 +1048,10 @@ export default function App() {
     const saveRaw = rowsToSaveMap(step.saveRows);
 
     const resolvedPath = replaceVarsInString(step.path, mergedVars);
+    const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
     const resolvedUrl = /^https?:\/\//i.test(resolvedPath)
       ? resolvedPath
-      : `${baseUrl.replace(/\/$/, "")}/${resolvedPath.replace(/^\//, "")}`;
+      : `${normalizedBaseUrl.replace(/\/$/, "")}/${resolvedPath.replace(/^\//, "")}`;
     const requestUrl =
       useDevProxy && import.meta.env.DEV
         ? `/__api_proxy?url=${encodeURIComponent(resolvedUrl)}`
@@ -930,7 +1164,7 @@ export default function App() {
       };
       const nextHistory = [logEntry, ...history].slice(0, 80);
       setHistory(nextHistory);
-      localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(nextHistory));
+      safeSetItem(STORAGE_KEYS.history, JSON.stringify(nextHistory));
     } catch (runError) {
       const msg = runError?.message || "Request failed.";
       if (String(msg).toLowerCase().includes("failed to fetch")) {
@@ -945,8 +1179,7 @@ export default function App() {
     }
   };
 
-  const canAddNext = steps[steps.length - 1]?.status === "pass";
-  const nextStepIndex = steps.findIndex((step) => step.status !== "pass");
+  const nextStepIndex = steps.findIndex((step) => step.enabled && step.status !== "pass");
   const activeStepIndex =
     steps.findIndex((step) => step.id === activeStepId) >= 0
       ? steps.findIndex((step) => step.id === activeStepId)
@@ -957,9 +1190,10 @@ export default function App() {
     if (!baseVarsParsed || Array.isArray(baseVarsParsed)) return "";
     const mergedVars = { ...baseVarsParsed, ...runtimeVars };
     const resolvedPath = replaceVarsInString(activeStep.path, mergedVars);
+    const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
     return /^https?:\/\//i.test(resolvedPath)
       ? resolvedPath
-      : `${baseUrl.replace(/\/$/, "")}/${resolvedPath.replace(/^\//, "")}`;
+      : `${normalizedBaseUrl.replace(/\/$/, "")}/${resolvedPath.replace(/^\//, "")}`;
   })();
 
   useEffect(() => {
@@ -969,9 +1203,50 @@ export default function App() {
     }
   }, [steps, activeStepId]);
 
+  useEffect(() => {
+    const validIds = new Set(steps.map((step) => step.id));
+    setSelectedStepIds((prev) => prev.filter((id) => validIds.has(id)));
+    setDraggedStepIds((prev) => prev.filter((id) => validIds.has(id)));
+    setSelectionAnchorId((prev) => (prev && validIds.has(prev) ? prev : ""));
+  }, [steps]);
+
+  useEffect(() => {
+    if (draggedStepIds.length === 0) return;
+    const onDragOverWindow = (event) => {
+      dragPointerYRef.current = event.clientY || 0;
+    };
+
+    window.addEventListener("dragover", onDragOverWindow);
+    const timer = window.setInterval(() => {
+      const y = dragPointerYRef.current;
+      if (!y) return;
+      const edgeZone = 120;
+      const speed = 18;
+      const viewportHeight = window.innerHeight || 0;
+      if (y < edgeZone) {
+        window.scrollBy({ top: -speed, behavior: "auto" });
+        return;
+      }
+      if (y > viewportHeight - edgeZone) {
+        window.scrollBy({ top: speed, behavior: "auto" });
+      }
+    }, 16);
+
+    return () => {
+      window.removeEventListener("dragover", onDragOverWindow);
+      window.clearInterval(timer);
+      dragPointerYRef.current = 0;
+    };
+  }, [draggedStepIds]);
+
   const runFlow = async () => {
+    const hasActiveStep = steps.some((step) => step.enabled);
+    if (!hasActiveStep) {
+      setError("No active step. Enable at least one step.");
+      return;
+    }
     if (nextStepIndex === -1) {
-      setError("All steps are already passing.");
+      setError("All active steps are already passing.");
       return;
     }
     await runStep(nextStepIndex);
@@ -992,7 +1267,7 @@ export default function App() {
     next[key] = "";
     const serialized = JSON.stringify(next, null, 2);
     setBaseVarsText(serialized);
-    localStorage.setItem(STORAGE_KEYS.baseVars, serialized);
+    safeSetItem(STORAGE_KEYS.baseVars, serialized);
   };
 
   const createProject = () => {
@@ -1002,8 +1277,8 @@ export default function App() {
     if (!name) return;
     const id = makeId();
     const nextIndex = [...projectIndex, { id, name, updatedAt: new Date().toISOString() }];
-    const data = makeDefaultProjectData();
-    localStorage.setItem(getProjectDataKey(id), JSON.stringify(data));
+    const data = normalizeProjectData(makeDefaultProjectData());
+    safeSetItem(getProjectDataKey(id), JSON.stringify(data));
     persistProjectIndex(nextIndex, id);
     setActiveProjectId(id);
   };
@@ -1031,7 +1306,7 @@ export default function App() {
     const ok = window.confirm(`Delete project "${current.name}"?`);
     if (!ok) return;
     const nextIndex = projectIndex.filter((project) => project.id !== activeProjectId);
-    localStorage.removeItem(getProjectDataKey(activeProjectId));
+    safeRemoveItem(getProjectDataKey(activeProjectId));
     const nextActiveId = nextIndex[0].id;
     persistProjectIndex(nextIndex, nextActiveId);
     setActiveProjectId(nextActiveId);
@@ -1083,7 +1358,7 @@ export default function App() {
         ...projectIndex,
         { id, name: String(importedName), updatedAt: new Date().toISOString() },
       ];
-      localStorage.setItem(getProjectDataKey(id), JSON.stringify(importedData));
+      safeSetItem(getProjectDataKey(id), JSON.stringify(importedData));
       persistProjectIndex(nextIndex, id);
       setActiveProjectId(id);
       setError("");
@@ -1140,7 +1415,7 @@ export default function App() {
         ...projectIndex,
         { id, name: String(nameBase), updatedAt: new Date().toISOString() },
       ];
-      localStorage.setItem(getProjectDataKey(id), JSON.stringify(importedData));
+      safeSetItem(getProjectDataKey(id), JSON.stringify(importedData));
       persistProjectIndex(nextIndex, id);
       setActiveProjectId(id);
       setError("");
@@ -1168,11 +1443,20 @@ export default function App() {
           <h1>API Flow Runner</h1>
         </div>
         <div className="top-actions">
+          <button
+            type="button"
+            className="chip-btn theme-switch"
+            onClick={() => setThemeMode((prev) => (prev === "dark" ? "light" : "dark"))}
+            aria-label={themeMode === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            title={themeMode === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          >
+            {themeMode === "dark" ? "Light Mode" : "Dark Mode"}
+          </button>
           <select
             value={activeProjectId}
             onChange={(event) => {
               setActiveProjectId(event.target.value);
-              localStorage.setItem(STORAGE_KEYS.activeProjectId, event.target.value);
+              safeSetItem(STORAGE_KEYS.activeProjectId, event.target.value);
             }}
             aria-label="Select project"
             className="project-select"
@@ -1227,7 +1511,7 @@ export default function App() {
                     value={baseUrl}
                     onChange={(event) => {
                       setBaseUrl(event.target.value);
-                      localStorage.setItem(STORAGE_KEYS.baseUrl, event.target.value);
+                      safeSetItem(STORAGE_KEYS.baseUrl, event.target.value);
                     }}
                     placeholder="https://api.example.com"
                   />
@@ -1239,7 +1523,7 @@ export default function App() {
                   value={environment}
                   onChange={(event) => {
                     setEnvironment(event.target.value);
-                    localStorage.setItem(STORAGE_KEYS.environment, event.target.value);
+                    safeSetItem(STORAGE_KEYS.environment, event.target.value);
                   }}
                 >
                   <option value="Production">Production</option>
@@ -1262,15 +1546,29 @@ export default function App() {
                 value={baseVarsText}
                 onChange={(event) => {
                   setBaseVarsText(event.target.value);
-                  localStorage.setItem(STORAGE_KEYS.baseVars, event.target.value);
+                  safeSetItem(STORAGE_KEYS.baseVars, event.target.value);
                 }}
               />
             </div>
 
             <div className="actions">
               <button className="btn-neutral" type="button" onClick={resetSession}><span className="btn-icon"><Icon name="refresh" /></span>Reset Session</button>
-              <button className="chip-btn btn-template" type="button" onClick={() => addStepAfter(steps.length - 1, "login")}><span className="btn-icon"><Icon name="plus" /></span>Login Template</button>
-              <button className="chip-btn btn-template" type="button" onClick={() => addStepAfter(steps.length - 1, "profile")}><span className="btn-icon"><Icon name="plus" /></span>Profile Template</button>
+              <select
+                value={selectedTemplateKey}
+                onChange={(event) => setSelectedTemplateKey(event.target.value)}
+                aria-label="Template endpoint"
+              >
+                {TEMPLATE_OPTIONS.map((item) => (
+                  <option key={item.key} value={item.key}>{item.label}</option>
+                ))}
+              </select>
+              <button
+                className="chip-btn btn-template"
+                type="button"
+                onClick={() => addStepAfter(steps.length - 1, selectedTemplateKey)}
+              >
+                <span className="btn-icon"><Icon name="plus" /></span>Add Template Endpoint
+              </button>
               <label className="proxy-toggle">
                 <input
                   type="checkbox"
@@ -1278,7 +1576,7 @@ export default function App() {
                   onChange={(event) => {
                     const checked = event.target.checked;
                     setUseDevProxy(checked);
-                    localStorage.setItem(STORAGE_KEYS.useDevProxy, checked ? "1" : "0");
+                    safeSetItem(STORAGE_KEYS.useDevProxy, checked ? "1" : "0");
                   }}
                 />
                 <span>Use Dev Proxy</span>
@@ -1290,7 +1588,7 @@ export default function App() {
                   onChange={(event) => {
                     const checked = event.target.checked;
                     setAutoAuth(checked);
-                    localStorage.setItem(STORAGE_KEYS.autoAuth, checked ? "1" : "0");
+                    safeSetItem(STORAGE_KEYS.autoAuth, checked ? "1" : "0");
                   }}
                 />
                 <span>Auto Bearer Auth</span>
@@ -1300,255 +1598,458 @@ export default function App() {
             {error ? <p className="error">{error}</p> : null}
           </section>
 
-          <section className="step-flow">
-            {steps.map((step, index) => {
-              const isActive = step.id === activeStep?.id;
-              const isRunning = runningStepId === step.id;
-              const stepStatus = step.status === "pass" ? "ok" : step.status === "fail" ? "bad" : "neutral";
-              return (
-                <section
-                  key={step.id}
-                  className={`panel step-card ${isActive ? "active" : ""} ${draggedStepId === step.id ? "dragging" : ""}`}
-                  draggable
-                  onDragStart={() => setDraggedStepId(step.id)}
-                  onDragEnd={() => setDraggedStepId("")}
-                  onDragOver={(event) => event.preventDefault()}
-                  onDrop={() => {
-                    reorderSteps(draggedStepId, step.id);
-                    setDraggedStepId("");
-                  }}
-                >
-                  <div
-                    className="flow-step-head"
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => {
-                      if (!isActive) {
-                        setActiveStepId(step.id);
-                        if (step.collapsed) toggleCollapse(step.id);
-                        return;
-                      }
-                      toggleCollapse(step.id);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        if (!isActive) {
+          <section className="step-workspace">
+            <aside className="panel endpoint-nav">
+              <div className="panel-header">
+                <h2>Endpoints</h2>
+                <span className="pill neutral">{steps.length}</span>
+              </div>
+              <div className="endpoint-nav-list">
+                {steps.map((step, index) => {
+                  const isActiveNav = step.id === activeStep?.id;
+                  const isSelected = selectedStepIds.includes(step.id);
+                  const isDragging = draggedStepIds.includes(step.id);
+                  const stepStatus = !step.enabled
+                    ? "neutral"
+                    : step.status === "pass"
+                      ? "ok"
+                      : step.status === "fail"
+                        ? "bad"
+                        : "neutral";
+                  return (
+                    <button
+                      key={step.id}
+                      type="button"
+                      className={`endpoint-nav-item ${isActiveNav ? "active" : ""} ${isSelected ? "selected" : ""} ${!step.enabled ? "inactive" : ""} ${isDragging ? "dragging" : ""}`}
+                      draggable
+                      onDragStart={() => {
+                        const ids = isSelected ? selectedStepIds : [step.id];
+                        setDraggedStepIds(ids);
+                        if (!isSelected) {
+                          setSelectedStepIds([step.id]);
+                          setSelectionAnchorId(step.id);
+                        }
+                      }}
+                      onDragEnd={() => setDraggedStepIds([])}
+                      onDragOver={(event) => event.preventDefault()}
+                      onDrop={() => {
+                        reorderSteps(draggedStepIds, step.id);
+                        setDraggedStepIds([]);
+                      }}
+                      onClick={(event) => {
+                        if (event.shiftKey) {
+                          const anchorId = selectionAnchorId || activeStepId || steps[0]?.id || step.id;
+                          const anchorIndex = steps.findIndex((item) => item.id === anchorId);
+                          const targetIndex = steps.findIndex((item) => item.id === step.id);
+                          if (anchorIndex !== -1 && targetIndex !== -1) {
+                            const [start, end] =
+                              anchorIndex <= targetIndex
+                                ? [anchorIndex, targetIndex]
+                                : [targetIndex, anchorIndex];
+                            const rangeIds = steps.slice(start, end + 1).map((item) => item.id);
+                            setSelectedStepIds(rangeIds);
+                          } else {
+                            setSelectedStepIds([step.id]);
+                          }
                           setActiveStepId(step.id);
-                          if (step.collapsed) toggleCollapse(step.id);
                           return;
                         }
-                        toggleCollapse(step.id);
-                      }
-                    }}
-                  >
-                    <div className="flow-step-main">
+                        setSelectedStepIds([step.id]);
+                        setSelectionAnchorId(step.id);
+                        setActiveStepId(step.id);
+                      }}
+                    >
                       <span className={`step-index ${stepStatus}`}>{index + 1}</span>
                       <span className={`method-tag method-${step.method.toLowerCase()}`}>{step.method}</span>
-                      <strong>{step.path}</strong>
-                      <span className="meta">- {step.name}</span>
-                    </div>
-                    <div className="flow-step-state">
+                      <span className="endpoint-nav-path">{step.path}</span>
                       <span className={`pill ${stepStatus}`}>
-                        {step.lastResult ? `${step.lastResult.status} ${step.status === "pass" ? "OK" : ""}`.trim() : step.status.toUpperCase()}
+                        {step.enabled
+                          ? step.lastResult
+                            ? `${step.lastResult.status}`
+                            : step.status.toUpperCase()
+                          : "OFF"}
                       </span>
-                      <span className="meta">{step.lastResult?.durationMs ? `${step.lastResult.durationMs}ms` : ""}</span>
-                      <span className="step-chevron" aria-hidden="true">
-                        <Icon name={step.collapsed ? "chevronRight" : "chevronDown"} />
-                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                className="add-step-tile"
+                type="button"
+                onClick={() => addStepAfter(steps.length - 1)}
+              >
+                <span className="btn-icon"><Icon name="plus" /></span>Add New Step
+              </button>
+            </aside>
+
+            {activeStep ? (
+              <section className="panel endpoint-editor">
+                <div className="flow-step-head editor-head">
+                  <div className="flow-step-main">
+                    <span className={`method-tag method-${activeStep.method.toLowerCase()}`}>{activeStep.method}</span>
+                    <strong>{activeStep.path}</strong>
+                    <span className="meta">- {activeStep.name}</span>
+                  </div>
+                  <div className="flow-step-state">
+                    <button
+                      type="button"
+                      className={`step-activity-toggle ${activeStep.enabled ? "on" : "off"}`}
+                      onClick={() => updateStep(activeStep.id, "enabled", !activeStep.enabled)}
+                      aria-label={activeStep.enabled ? "Set step inactive" : "Set step active"}
+                      title={activeStep.enabled ? "Set step inactive" : "Set step active"}
+                    >
+                      {activeStep.enabled ? "ACTIVE" : "INACTIVE"}
+                    </button>
+                    <span className={`pill ${!activeStep.enabled ? "neutral" : activeStep.status === "pass" ? "ok" : activeStep.status === "fail" ? "bad" : "neutral"}`}>
+                      {activeStep.enabled
+                        ? activeStep.lastResult
+                          ? `${activeStep.lastResult.status} ${activeStep.status === "pass" ? "OK" : ""}`.trim()
+                          : activeStep.status.toUpperCase()
+                        : "SKIPPED"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="actions compact">
+                  <button className="ghost btn-neutral" type="button" onClick={() => duplicateStep(activeStepIndex)}><span className="btn-icon"><Icon name="copy" /></span>Duplicate</button>
+                  <button className="ghost btn-add" type="button" onClick={() => addStepAfter(activeStepIndex)}><span className="btn-icon"><Icon name="plus" /></span>Add After</button>
+                  <button className="btn-danger" type="button" onClick={() => removeStep(activeStep.id)} disabled={steps.length === 1}><span className="btn-icon"><Icon name="trash" /></span>Remove</button>
+                  <button className="btn-run" type="button" onClick={() => runStep(activeStepIndex)} disabled={runningStepId === activeStep.id || !activeStep.enabled}><span className="btn-icon"><Icon name="play" /></span>{runningStepId === activeStep.id ? "Running..." : "Run Step"}</button>
+                </div>
+                <p className="hint">Tip: use the chevron icon in each section to collapse or expand. This applies to all endpoints.</p>
+
+                <div className="request-row">
+                  <select value={activeStep.method} onChange={(event) => updateStep(activeStep.id, "method", event.target.value)}>
+                    {methods.map((method) => (
+                      <option key={method} value={method}>{method}</option>
+                    ))}
+                  </select>
+                  <input value={activeStep.path} onChange={(event) => updateStep(activeStep.id, "path", event.target.value)} placeholder="/auth/me" />
+                </div>
+
+                <div className="field">
+                  <label>Step Name</label>
+                  <input value={activeStep.name} onChange={(event) => updateStep(activeStep.id, "name", event.target.value)} />
+                </div>
+
+                <div className="dual-grid">
+                  <div className="builder-section">
+                    <div className="builder-header">
+                      <h3>Headers Builder</h3>
+                      <div className="builder-head-actions">
+                        {!isSectionCollapsed("headersBuilder") ? (
+                          <button className="chip-btn btn-add" type="button" onClick={() => addRow(activeStep.id, "headersRows")}><span className="btn-icon"><Icon name="plus" /></span>Header</button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="icon-btn runtime-toggle"
+                          onClick={() => toggleEditorSection("headersBuilder")}
+                          aria-label={isSectionCollapsed("headersBuilder") ? "Expand headers builder" : "Collapse headers builder"}
+                          title={isSectionCollapsed("headersBuilder") ? "Expand headers builder" : "Collapse headers builder"}
+                        >
+                          <Icon name={isSectionCollapsed("headersBuilder") ? "chevronRight" : "chevronDown"} />
+                        </button>
+                      </div>
                     </div>
+                    {!isSectionCollapsed("headersBuilder") ? (
+                    <div className="row-stack">
+                      {activeStep.headersRows.map((row) => (
+                        <div key={row.id} className="row-item row-headers">
+                          <select
+                            value={STANDARD_HEADERS.includes(row.key) ? row.key : "__custom__"}
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              if (value === "__custom__") {
+                                if (STANDARD_HEADERS.includes(row.key)) {
+                                  updateRow(activeStep.id, "headersRows", row.id, "key", "");
+                                }
+                              } else {
+                                updateRow(activeStep.id, "headersRows", row.id, "key", value);
+                              }
+                            }}
+                          >
+                            {STANDARD_HEADERS.map((header) => (
+                              <option key={header} value={header}>{header}</option>
+                            ))}
+                            <option value="__custom__">Custom Header...</option>
+                          </select>
+                          {STANDARD_HEADERS.includes(row.key) ? null : (
+                            <input
+                              placeholder="Custom Header Key"
+                              value={row.key}
+                              onChange={(event) => updateRow(activeStep.id, "headersRows", row.id, "key", event.target.value)}
+                            />
+                          )}
+                          <input placeholder="Header Value" value={row.value} onChange={(event) => updateRow(activeStep.id, "headersRows", row.id, "value", event.target.value)} />
+                          <button className="btn-danger" type="button" onClick={() => removeRow(activeStep.id, "headersRows", row.id)}><Icon name="clear" /></button>
+                        </div>
+                      ))}
+                    </div>
+                    ) : <p className="hint">Headers Builder collapsed.</p>}
                   </div>
 
-                  {isActive && !step.collapsed ? (
-                    <>
-                      <div className="actions compact">
-                        <button className="ghost btn-neutral" type="button" onClick={() => duplicateStep(index)}><span className="btn-icon"><Icon name="copy" /></span>Duplicate</button>
-                        <button className="ghost btn-add" type="button" onClick={() => addStepAfter(index)} disabled={step.status !== "pass"}><span className="btn-icon"><Icon name="plus" /></span>Add After</button>
-                        <button className="btn-danger" type="button" onClick={() => removeStep(step.id)} disabled={steps.length === 1}><span className="btn-icon"><Icon name="trash" /></span>Remove</button>
-                        <button className="btn-run" type="button" onClick={() => runStep(index)} disabled={isRunning}><span className="btn-icon"><Icon name="play" /></span>{isRunning ? "Running..." : "Run Step"}</button>
+                  <div className="builder-section">
+                    <div className="builder-header">
+                      <h3>Assertion Builder</h3>
+                      <div className="builder-head-actions">
+                        {!isSectionCollapsed("assertionBuilder") ? (
+                          <button className="chip-btn btn-add" type="button" onClick={() => addRow(activeStep.id, "assertRows")}><span className="btn-icon"><Icon name="plus" /></span>Assertion</button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="icon-btn runtime-toggle"
+                          onClick={() => toggleEditorSection("assertionBuilder")}
+                          aria-label={isSectionCollapsed("assertionBuilder") ? "Expand assertion builder" : "Collapse assertion builder"}
+                          title={isSectionCollapsed("assertionBuilder") ? "Expand assertion builder" : "Collapse assertion builder"}
+                        >
+                          <Icon name={isSectionCollapsed("assertionBuilder") ? "chevronRight" : "chevronDown"} />
+                        </button>
                       </div>
-
-                      <div className="request-row">
-                        <select value={step.method} onChange={(event) => updateStep(step.id, "method", event.target.value)}>
-                          {methods.map((method) => (
-                            <option key={method} value={method}>{method}</option>
-                          ))}
-                        </select>
-                        <input value={step.path} onChange={(event) => updateStep(step.id, "path", event.target.value)} placeholder="/auth/me" />
-                      </div>
-
-                      <div className="field">
-                        <label>Step Name</label>
-                        <input value={step.name} onChange={(event) => updateStep(step.id, "name", event.target.value)} />
-                      </div>
-
-                      <div className="dual-grid">
-                        <div className="builder-section">
-                          <div className="builder-header">
-                            <h3>Headers Builder</h3>
-                            <button className="chip-btn btn-add" type="button" onClick={() => addRow(step.id, "headersRows")}><span className="btn-icon"><Icon name="plus" /></span>Header</button>
-                          </div>
-                          <div className="row-stack">
-                            {step.headersRows.map((row) => (
-                              <div key={row.id} className="row-item row-headers">
-                                <select
-                                  value={STANDARD_HEADERS.includes(row.key) ? row.key : "__custom__"}
-                                  onChange={(event) => {
-                                    const value = event.target.value;
-                                    if (value === "__custom__") {
-                                      if (STANDARD_HEADERS.includes(row.key)) {
-                                        updateRow(step.id, "headersRows", row.id, "key", "");
-                                      }
-                                    } else {
-                                      updateRow(step.id, "headersRows", row.id, "key", value);
-                                    }
-                                  }}
-                                >
-                                  {STANDARD_HEADERS.map((header) => (
-                                    <option key={header} value={header}>{header}</option>
-                                  ))}
-                                  <option value="__custom__">Custom Header...</option>
-                                </select>
-                                {STANDARD_HEADERS.includes(row.key) ? null : (
-                                  <input
-                                    placeholder="Custom Header Key"
-                                    value={row.key}
-                                    onChange={(event) => updateRow(step.id, "headersRows", row.id, "key", event.target.value)}
-                                  />
-                                )}
-                                <input placeholder="Header Value" value={row.value} onChange={(event) => updateRow(step.id, "headersRows", row.id, "value", event.target.value)} />
-                                <button className="btn-danger" type="button" onClick={() => removeRow(step.id, "headersRows", row.id)}><Icon name="clear" /></button>
-                              </div>
+                    </div>
+                    {!isSectionCollapsed("assertionBuilder") ? (
+                    <div className="row-stack">
+                      {activeStep.assertRows.map((row) => (
+                        <div key={row.id} className="row-item row-assert">
+                          <input placeholder="Path (status/body.user.id)" value={row.path} onChange={(event) => updateRow(activeStep.id, "assertRows", row.id, "path", event.target.value)} />
+                          <select value={row.op} onChange={(event) => updateRow(activeStep.id, "assertRows", row.id, "op", event.target.value)}>
+                            <option value="eq">eq</option>
+                            <option value="neq">neq</option>
+                            <option value="exists">exists</option>
+                            <option value="not_exists">not_exists</option>
+                            <option value="contains">contains</option>
+                            <option value="gt">gt</option>
+                            <option value="gte">gte</option>
+                            <option value="lt">lt</option>
+                            <option value="lte">lte</option>
+                            <option value="match">match</option>
+                          </select>
+                          <input placeholder="Expected" value={row.value} onChange={(event) => updateRow(activeStep.id, "assertRows", row.id, "value", event.target.value)} />
+                          <select value={row.valueType} onChange={(event) => updateRow(activeStep.id, "assertRows", row.id, "valueType", event.target.value)}>
+                            {valueTypes.map((type) => (
+                              <option key={type} value={type}>{type}</option>
                             ))}
-                          </div>
+                          </select>
+                          <button className="btn-danger" type="button" onClick={() => removeRow(activeStep.id, "assertRows", row.id)}><Icon name="clear" /></button>
                         </div>
+                      ))}
+                    </div>
+                    ) : <p className="hint">Assertion Builder collapsed.</p>}
+                  </div>
+                </div>
 
-                        <div className="builder-section">
-                          <div className="builder-header">
-                            <h3>Assertion Builder</h3>
-                            <button className="chip-btn btn-add" type="button" onClick={() => addRow(step.id, "assertRows")}><span className="btn-icon"><Icon name="plus" /></span>Assertion</button>
-                          </div>
-                          <div className="row-stack">
-                            {step.assertRows.map((row) => (
-                              <div key={row.id} className="row-item row-assert">
-                                <input placeholder="Path (status/body.user.id)" value={row.path} onChange={(event) => updateRow(step.id, "assertRows", row.id, "path", event.target.value)} />
-                                <select value={row.op} onChange={(event) => updateRow(step.id, "assertRows", row.id, "op", event.target.value)}>
-                                  <option value="eq">eq</option>
-                                  <option value="neq">neq</option>
-                                  <option value="exists">exists</option>
-                                  <option value="not_exists">not_exists</option>
-                                  <option value="contains">contains</option>
-                                  <option value="gt">gt</option>
-                                  <option value="gte">gte</option>
-                                  <option value="lt">lt</option>
-                                  <option value="lte">lte</option>
-                                  <option value="match">match</option>
-                                </select>
-                                <input placeholder="Expected" value={row.value} onChange={(event) => updateRow(step.id, "assertRows", row.id, "value", event.target.value)} />
-                                <select value={row.valueType} onChange={(event) => updateRow(step.id, "assertRows", row.id, "valueType", event.target.value)}>
-                                  {valueTypes.map((type) => (
-                                    <option key={type} value={type}>{type}</option>
-                                  ))}
-                                </select>
-                                <button className="btn-danger" type="button" onClick={() => removeRow(step.id, "assertRows", row.id)}><Icon name="clear" /></button>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
+                <div className="dual-grid">
+                  <div className="builder-section">
+                    <div className="builder-header">
+                      <h3>Body Builder</h3>
+                      <div className="builder-head-actions">
+                        {!isSectionCollapsed("bodyBuilder") ? (
+                          <button className="chip-btn btn-add" type="button" onClick={() => addRow(activeStep.id, "bodyRows")}><span className="btn-icon"><Icon name="plus" /></span>Field</button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="icon-btn runtime-toggle"
+                          onClick={() => toggleEditorSection("bodyBuilder")}
+                          aria-label={isSectionCollapsed("bodyBuilder") ? "Expand body builder" : "Collapse body builder"}
+                          title={isSectionCollapsed("bodyBuilder") ? "Expand body builder" : "Collapse body builder"}
+                        >
+                          <Icon name={isSectionCollapsed("bodyBuilder") ? "chevronRight" : "chevronDown"} />
+                        </button>
                       </div>
-
-                      <div className="dual-grid">
-                        <div className="builder-section">
-                          <div className="builder-header">
-                            <h3>Body Builder</h3>
-                            <button className="chip-btn btn-add" type="button" onClick={() => addRow(step.id, "bodyRows")}><span className="btn-icon"><Icon name="plus" /></span>Field</button>
-                          </div>
-                          <div className="row-stack">
-                            {step.bodyRows.map((row) => (
-                              <div key={row.id} className="row-item row-body">
-                                <input placeholder="Field" value={row.key} onChange={(event) => updateRow(step.id, "bodyRows", row.id, "key", event.target.value)} />
-                                <input placeholder="Value" value={row.value} onChange={(event) => updateRow(step.id, "bodyRows", row.id, "value", event.target.value)} />
-                                <select value={row.type} onChange={(event) => updateRow(step.id, "bodyRows", row.id, "type", event.target.value)}>
-                                  {valueTypes.map((type) => (
-                                    <option key={type} value={type}>{type}</option>
-                                  ))}
-                                </select>
-                                <button className="btn-danger" type="button" onClick={() => removeRow(step.id, "bodyRows", row.id)}><Icon name="clear" /></button>
-                              </div>
+                    </div>
+                    {!isSectionCollapsed("bodyBuilder") ? (
+                    <div className="row-stack">
+                      {activeStep.bodyRows.map((row) => (
+                        <div key={row.id} className="row-item row-body">
+                          <input placeholder="Field" value={row.key} onChange={(event) => updateRow(activeStep.id, "bodyRows", row.id, "key", event.target.value)} />
+                          <input placeholder="Value" value={row.value} onChange={(event) => updateRow(activeStep.id, "bodyRows", row.id, "value", event.target.value)} />
+                          <select value={row.type} onChange={(event) => updateRow(activeStep.id, "bodyRows", row.id, "type", event.target.value)}>
+                            {valueTypes.map((type) => (
+                              <option key={type} value={type}>{type}</option>
                             ))}
-                          </div>
+                          </select>
+                          <button className="btn-danger" type="button" onClick={() => removeRow(activeStep.id, "bodyRows", row.id)}><Icon name="clear" /></button>
                         </div>
+                      ))}
+                    </div>
+                    ) : <p className="hint">Body Builder collapsed.</p>}
+                  </div>
 
-                        <div className="builder-section">
-                          <div className="builder-header">
-                            <h3>Save Variables Builder</h3>
-                            <button className="chip-btn btn-add" type="button" onClick={() => addRow(step.id, "saveRows")}><span className="btn-icon"><Icon name="plus" /></span>Save Map</button>
-                          </div>
-                          <div className="row-stack">
-                            {step.saveRows.map((row) => (
-                              <div key={row.id} className="row-item row-save">
-                                <input placeholder="Var Name (token)" value={row.varName} onChange={(event) => updateRow(step.id, "saveRows", row.id, "varName", event.target.value)} />
-                                <input placeholder="Source Path (body.token)" value={row.sourcePath} onChange={(event) => updateRow(step.id, "saveRows", row.id, "sourcePath", event.target.value)} />
-                                <button className="btn-danger" type="button" onClick={() => removeRow(step.id, "saveRows", row.id)}><Icon name="clear" /></button>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
+                  <div className="builder-section">
+                    <div className="builder-header">
+                      <h3>Save Variables Builder</h3>
+                      <div className="builder-head-actions">
+                        {!isSectionCollapsed("saveBuilder") ? (
+                          <button className="chip-btn btn-add" type="button" onClick={() => addRow(activeStep.id, "saveRows")}><span className="btn-icon"><Icon name="plus" /></span>Save Map</button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="icon-btn runtime-toggle"
+                          onClick={() => toggleEditorSection("saveBuilder")}
+                          aria-label={isSectionCollapsed("saveBuilder") ? "Expand save variables builder" : "Collapse save variables builder"}
+                          title={isSectionCollapsed("saveBuilder") ? "Expand save variables builder" : "Collapse save variables builder"}
+                        >
+                          <Icon name={isSectionCollapsed("saveBuilder") ? "chevronRight" : "chevronDown"} />
+                        </button>
                       </div>
+                    </div>
+                    {!isSectionCollapsed("saveBuilder") ? (
+                    <div className="row-stack">
+                      {activeStep.saveRows.map((row) => (
+                        <div key={row.id} className="row-item row-save">
+                          <input placeholder="Var Name (token)" value={row.varName} onChange={(event) => updateRow(activeStep.id, "saveRows", row.id, "varName", event.target.value)} />
+                          <input placeholder="Source Path (body.token)" value={row.sourcePath} onChange={(event) => updateRow(activeStep.id, "saveRows", row.id, "sourcePath", event.target.value)} />
+                          <button className="btn-danger" type="button" onClick={() => removeRow(activeStep.id, "saveRows", row.id)}><Icon name="clear" /></button>
+                        </div>
+                      ))}
+                    </div>
+                    ) : <p className="hint">Save Variables Builder collapsed.</p>}
+                  </div>
+                </div>
 
-                      {step.lastResult ? (
+                {activeStep.lastResult ? (
+                  <>
+                    <p className="meta">{activeStep.lastResult.method} {activeStep.lastResult.url} · {activeStep.lastResult.durationMs} ms</p>
+                    <p className="meta">
+                      Transport: {activeStep.lastResult.proxyEnabled ? "Dev Proxy" : "Direct"} · Request URL: {activeStep.lastResult.requestUrl}
+                    </p>
+                    <p className="meta">HTTP: {activeStep.lastResult.httpOk ? "OK" : "FAIL"} · Assertions: {activeStep.lastResult.assertionPassed ? "PASS" : "FAIL"}</p>
+                    <div className="builder-section response-picker">
+                      <div className="panel-header response-section-head">
+                        <h3>Response Field Picker</h3>
+                        <button
+                          type="button"
+                          className="icon-btn runtime-toggle"
+                          onClick={() => toggleEditorSection("responsePicker")}
+                          aria-label={isSectionCollapsed("responsePicker") ? "Expand response field picker" : "Collapse response field picker"}
+                          title={isSectionCollapsed("responsePicker") ? "Expand response field picker" : "Collapse response field picker"}
+                        >
+                          <Icon name={isSectionCollapsed("responsePicker") ? "chevronRight" : "chevronDown"} />
+                        </button>
+                      </div>
+                      {!isSectionCollapsed("responsePicker") ? (
                         <>
-                          <p className="meta">{step.lastResult.method} {step.lastResult.url} · {step.lastResult.durationMs} ms</p>
-                          <p className="meta">
-                            Transport: {step.lastResult.proxyEnabled ? "Dev Proxy" : "Direct"} · Request URL: {step.lastResult.requestUrl}
-                          </p>
-                          <p className="meta">HTTP: {step.lastResult.httpOk ? "OK" : "FAIL"} · Assertions: {step.lastResult.assertionPassed ? "PASS" : "FAIL"}</p>
-                          <div className="builder-section response-picker">
-                            <div className="builder-header">
-                              <h3>Response Field Picker</h3>
-                              <p className="hint">Click a field to auto-add it to Save Variables.</p>
-                            </div>
-                            <div className="picker-grid">
-                              {[{ path: "status", preview: String(step.lastResult.status) }]
-                                .concat(collectPickablePaths(step.lastResult.responseBody, "body"))
-                                .concat(collectPickablePaths(step.lastResult.responseHeaders, "headers"))
-                                .slice(0, 70)
-                                .map((item) => (
-                                  <button
-                                    key={item.path}
-                                    type="button"
-                                    className="picker-btn btn-neutral"
-                                    onClick={() => addSaveFromPath(step.id, item.path)}
-                                    title={`Save from ${item.path}`}
-                                  >
-                                    <span>{item.path}</span>
-                                    <small>{item.preview}</small>
-                                  </button>
-                                ))}
-                            </div>
+                          <p className="hint">Click a field to auto-add it to Save Variables.</p>
+                          <div className="picker-grid">
+                            {[{ path: "status", preview: String(activeStep.lastResult.status) }]
+                              .concat(collectPickablePaths(activeStep.lastResult.responseBody, "body"))
+                              .concat(collectPickablePaths(activeStep.lastResult.responseHeaders, "headers"))
+                              .slice(0, 70)
+                              .map((item) => (
+                                <button
+                                  key={item.path}
+                                  type="button"
+                                  className="picker-btn btn-neutral"
+                                  onClick={() => addSaveFromPath(activeStep.id, item.path)}
+                                  title={`Save from ${item.path}`}
+                                >
+                                  <span>{item.path}</span>
+                                  <small>{item.preview}</small>
+                                </button>
+                              ))}
                           </div>
-                          <h3>Assertions</h3>
-                          <pre>{pretty(step.lastResult.assertions)}</pre>
-                          <h3>Saved Variables</h3>
-                          <pre>{pretty(step.lastResult.saved)}</pre>
-                          <h3>Response Body</h3>
-                          <pre>{pretty(step.lastResult.responseBody)}</pre>
                         </>
                       ) : null}
-                    </>
-                  ) : null}
-                </section>
-              );
-            })}
-
-            <button
-              className="add-step-tile"
-              type="button"
-              onClick={() => canAddNext && addStepAfter(steps.length - 1)}
-              disabled={!canAddNext}
-            >
-              <span className="btn-icon"><Icon name="plus" /></span>Add New Step
-            </button>
+                    </div>
+                    <div className="response-section">
+                      <div className="panel-header response-section-head">
+                        <h3>Assertions</h3>
+                        <button
+                          type="button"
+                          className="icon-btn runtime-toggle"
+                          onClick={() => toggleEditorSection("responseAssertions")}
+                          aria-label={isSectionCollapsed("responseAssertions") ? "Expand assertions" : "Collapse assertions"}
+                          title={isSectionCollapsed("responseAssertions") ? "Expand assertions" : "Collapse assertions"}
+                        >
+                          <Icon name={isSectionCollapsed("responseAssertions") ? "chevronRight" : "chevronDown"} />
+                        </button>
+                      </div>
+                      {!isSectionCollapsed("responseAssertions") ? (
+                        <>
+                          <div className="actions compact">
+                            <button className="btn-neutral" type="button" onClick={() => copyToClipboard(activeStep.lastResult.assertions, "assertions")}>
+                              <span className="btn-icon"><Icon name="copy" /></span>Copy Assertions
+                            </button>
+                          </div>
+                          <pre>{pretty(activeStep.lastResult.assertions)}</pre>
+                        </>
+                      ) : null}
+                    </div>
+                    <div className="response-section">
+                      <div className="panel-header response-section-head">
+                        <h3>Saved Variables</h3>
+                        <button
+                          type="button"
+                          className="icon-btn runtime-toggle"
+                          onClick={() => toggleEditorSection("responseSaved")}
+                          aria-label={isSectionCollapsed("responseSaved") ? "Expand saved variables" : "Collapse saved variables"}
+                          title={isSectionCollapsed("responseSaved") ? "Expand saved variables" : "Collapse saved variables"}
+                        >
+                          <Icon name={isSectionCollapsed("responseSaved") ? "chevronRight" : "chevronDown"} />
+                        </button>
+                      </div>
+                      {!isSectionCollapsed("responseSaved") ? (
+                        <>
+                          <div className="actions compact">
+                            <button className="btn-neutral" type="button" onClick={() => copyToClipboard(activeStep.lastResult.saved, "saved variables")}>
+                              <span className="btn-icon"><Icon name="copy" /></span>Copy Saved Variables
+                            </button>
+                          </div>
+                          <pre>{pretty(activeStep.lastResult.saved)}</pre>
+                        </>
+                      ) : null}
+                    </div>
+                    <div className="response-section">
+                      <div className="panel-header response-section-head">
+                        <h3>Response Headers</h3>
+                        <button
+                          type="button"
+                          className="icon-btn runtime-toggle"
+                          onClick={() => toggleEditorSection("responseHeaders")}
+                          aria-label={isSectionCollapsed("responseHeaders") ? "Expand response headers" : "Collapse response headers"}
+                          title={isSectionCollapsed("responseHeaders") ? "Expand response headers" : "Collapse response headers"}
+                        >
+                          <Icon name={isSectionCollapsed("responseHeaders") ? "chevronRight" : "chevronDown"} />
+                        </button>
+                      </div>
+                      {!isSectionCollapsed("responseHeaders") ? (
+                        <>
+                          <div className="actions compact">
+                            <button className="btn-neutral" type="button" onClick={() => copyToClipboard(activeStep.lastResult.responseHeaders, "response headers")}>
+                              <span className="btn-icon"><Icon name="copy" /></span>Copy Response Headers
+                            </button>
+                          </div>
+                          <pre>{pretty(activeStep.lastResult.responseHeaders)}</pre>
+                        </>
+                      ) : null}
+                    </div>
+                    <div className="response-section">
+                      <div className="panel-header response-section-head">
+                        <h3>Response Body</h3>
+                        <button
+                          type="button"
+                          className="icon-btn runtime-toggle"
+                          onClick={() => toggleEditorSection("responseBody")}
+                          aria-label={isSectionCollapsed("responseBody") ? "Expand response body" : "Collapse response body"}
+                          title={isSectionCollapsed("responseBody") ? "Expand response body" : "Collapse response body"}
+                        >
+                          <Icon name={isSectionCollapsed("responseBody") ? "chevronRight" : "chevronDown"} />
+                        </button>
+                      </div>
+                      {!isSectionCollapsed("responseBody") ? (
+                        <>
+                          <div className="actions compact">
+                            <button className="btn-neutral" type="button" onClick={() => copyToClipboard(activeStep.lastResult.responseBody, "response body")}>
+                              <span className="btn-icon"><Icon name="copy" /></span>Copy Response Body
+                            </button>
+                          </div>
+                          <pre>{pretty(activeStep.lastResult.responseBody)}</pre>
+                        </>
+                      ) : null}
+                    </div>
+                  </>
+                ) : null}
+              </section>
+            ) : null}
           </section>
         </main>
 
@@ -1561,7 +2062,7 @@ export default function App() {
               onClick={() => {
                 const next = !rightPanelCollapsed;
                 setRightPanelCollapsed(next);
-                localStorage.setItem(STORAGE_KEYS.rightPanelCollapsed, next ? "1" : "0");
+                safeSetItem(STORAGE_KEYS.rightPanelCollapsed, next ? "1" : "0");
               }}
               aria-label={rightPanelCollapsed ? "Expand context and history panel" : "Collapse context and history panel"}
               title={rightPanelCollapsed ? "Expand context and history panel" : "Collapse context and history panel"}
@@ -1583,7 +2084,7 @@ export default function App() {
                   onClick={() => {
                     const next = !runtimeCollapsed;
                     setRuntimeCollapsed(next);
-                    localStorage.setItem(STORAGE_KEYS.runtimeCollapsed, next ? "1" : "0");
+                    safeSetItem(STORAGE_KEYS.runtimeCollapsed, next ? "1" : "0");
                   }}
                   aria-label={runtimeCollapsed ? "Expand runtime context" : "Collapse runtime context"}
                   title={runtimeCollapsed ? "Expand runtime context" : "Collapse runtime context"}
@@ -1631,7 +2132,7 @@ export default function App() {
                 onClick={() => {
                   const next = !historyCollapsed;
                   setHistoryCollapsed(next);
-                  localStorage.setItem(STORAGE_KEYS.historyCollapsed, next ? "1" : "0");
+                  safeSetItem(STORAGE_KEYS.historyCollapsed, next ? "1" : "0");
                 }}
                 aria-label={historyCollapsed ? "Expand history" : "Collapse history"}
                 title={historyCollapsed ? "Expand history" : "Collapse history"}

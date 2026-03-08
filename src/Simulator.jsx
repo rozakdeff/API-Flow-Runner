@@ -798,8 +798,8 @@ export default function Simulator({
                     setSign((prev) => ({ ...prev, role: event.target.value }))
                   }
                 >
-                  <option value="pemohon">pemohon</option>
-                  <option value="suami_istri">suami_istri</option>
+                  <option value="pemohon">applicant</option>
+                  <option value="suami_istri">spouse</option>
                 </select>
                 <textarea
                   rows={3}
@@ -893,8 +893,8 @@ export default function Simulator({
                     setSign((prev) => ({ ...prev, role: event.target.value }))
                   }
                 >
-                  <option value="pemohon">pemohon</option>
-                  <option value="suami_istri">suami_istri</option>
+                  <option value="pemohon">applicant</option>
+                  <option value="suami_istri">spouse</option>
                 </select>
                 <textarea
                   rows={3}
@@ -1035,7 +1035,7 @@ export default function Simulator({
             <section className="card">
               <h2>Tanda Tangan Pinjaman</h2>
               <p className="hint">
-                Isi tanda tangan pemohon dan/atau suami/istri sesuai requirement.
+                Provide a signature for the applicant and/or spouse based on the requirement.
               </p>
               <div className="field">
                 <input
@@ -1051,8 +1051,8 @@ export default function Simulator({
                     setSign((prev) => ({ ...prev, role: event.target.value }))
                   }
                 >
-                  <option value="pemohon">pemohon</option>
-                  <option value="suami_istri">suami_istri</option>
+                  <option value="pemohon">applicant</option>
+                  <option value="suami_istri">spouse</option>
                 </select>
                 <textarea
                   rows={3}
@@ -1479,7 +1479,7 @@ export default function Simulator({
               <pre>{JSON.stringify(lastResponse.data, null, 2)}</pre>
             </>
           ) : (
-            <p className="hint">Jalankan request pertama untuk melihat hasil.</p>
+            <p className="hint">Run the first request to see the result.</p>
           )}
         </aside>
       </div>

@@ -1,5 +1,49 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import http from "node:http";
+import https from "node:https";
+
+const isLocalDevHost = (hostname = "") => {
+  const host = String(hostname).toLowerCase();
+  return host === "localhost" || host === "127.0.0.1" || host.endsWith(".test");
+};
+
+const proxyHttpRequest = ({ target, method, headers, body }) =>
+  new Promise((resolve, reject) => {
+    const targetUrl = new URL(target);
+    const isHttps = targetUrl.protocol === "https:";
+    const requester = isHttps ? https : http;
+
+    const req = requester.request(
+      {
+        protocol: targetUrl.protocol,
+        hostname: targetUrl.hostname,
+        port: targetUrl.port || (isHttps ? 443 : 80),
+        method,
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        headers,
+        rejectUnauthorized: !(isHttps && isLocalDevHost(targetUrl.hostname)),
+      },
+      (upstream) => {
+        const chunks = [];
+        upstream.on("data", (chunk) => chunks.push(chunk));
+        upstream.on("end", () => {
+          resolve({
+            statusCode: upstream.statusCode || 502,
+            headers: upstream.headers || {},
+            body: Buffer.concat(chunks),
+          });
+        });
+      }
+    );
+
+    req.on("error", (error) => reject(error));
+    req.setTimeout(30000, () => {
+      req.destroy(new Error("Upstream timeout after 30s"));
+    });
+    if (body && body.length > 0) req.write(body);
+    req.end();
+  });
 
 const devApiProxyPlugin = () => ({
   name: "dev-api-proxy",
@@ -43,23 +87,26 @@ const devApiProxyPlugin = () => ({
           body = Buffer.concat(chunks);
         }
 
-        const upstream = await fetch(target, {
-          method,
-          headers,
-          body,
-        });
-
-        res.statusCode = upstream.status;
-        upstream.headers.forEach((v, k) => {
-          if (HOP_HEADERS.has(k.toLowerCase())) return;
-          res.setHeader(k, v);
-        });
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        res.end(buf);
+        const upstream = await proxyHttpRequest({ target, method, headers, body });
+        res.statusCode = upstream.statusCode;
+        for (const [k, v] of Object.entries(upstream.headers)) {
+          if (HOP_HEADERS.has(k.toLowerCase()) || v == null) continue;
+          if (Array.isArray(v)) {
+            res.setHeader(k, v);
+          } else {
+            res.setHeader(k, String(v));
+          }
+        }
+        res.end(upstream.body);
       } catch (error) {
         res.statusCode = 502;
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ error: error?.message || "Proxy request failed." }));
+        res.end(
+          JSON.stringify({
+            error: error?.message || "Proxy request failed.",
+            code: error?.code || null,
+          })
+        );
       }
     });
   },
